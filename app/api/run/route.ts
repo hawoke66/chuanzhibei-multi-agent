@@ -1,14 +1,15 @@
-import { NextResponse } from 'next/server';
-import { dispatchTask, type Subtask } from '../../../lib/dispatcher';
+import { dispatchTask, type Plan, type Subtask } from '../../../lib/dispatcher';
 import { runExpert, type ExpertResult } from '../../../lib/experts';
-import { getTokenUsage, resetTokenUsage } from '../../../lib/deepseek';
-import { summarize, checkQuality, revise } from '../../../lib/quality';
+import { DeepSeekHttpError, getTokenUsage, withChatContext, type ChatUsage } from '../../../lib/deepseek';
+import { MAX_REVISIONS, reviewDraft, summarize, type QcResult, type QualityCheckpoint } from '../../../lib/quality';
 import { normalizeLang, serverText, type OutputLang } from '../../../lib/language';
 import { searchWeb, formatSearchContext, type WebResult } from '../../../lib/search';
 import { callMcpTool, readMcpPayload } from '../../../lib/mcp-client';
 
 const TASK_MAX_CHARS = 2000;
 const REFERENCE_MAX_CHARS = 10000;
+const DRAFT_MAX_CHARS = 100_000;
+const HEARTBEAT_MS = 12_000;
 const ALLOWED_EXPERTS = ['research', 'writer', 'coder'] as const;
 type SelectedExpert = (typeof ALLOWED_EXPERTS)[number];
 
@@ -86,357 +87,367 @@ async function resolveSources(query: string) {
   return { trace, sources, configured };
 }
 
+
+function isReview(value: unknown): value is QcResult {
+  if (!value || typeof value !== 'object') return false;
+  const review = value as Partial<QcResult>;
+  return typeof review.score === 'number' && Number.isFinite(review.score) &&
+    review.score >= 0 && review.score <= 100 &&
+    typeof review.feedback === 'string' &&
+    (review.verdict === 'pass' || review.verdict === 'fail');
+}
+
+function normalizeQualityCheckpoint(body: Record<string, unknown>): QualityCheckpoint | null {
+  const { draft, revised, qcHistory, revisions } = body;
+  if (typeof draft !== 'string' || !draft.trim() || draft.length > DRAFT_MAX_CHARS ||
+      typeof revisions !== 'number' || !Number.isInteger(revisions) || revisions < 0 || revisions > MAX_REVISIONS ||
+      !Array.isArray(qcHistory) || (qcHistory.length !== revisions && qcHistory.length !== revisions + 1) ||
+      !qcHistory.every(isReview)) {
+    return null;
+  }
+  const latest = typeof revised === 'string' && revised.trim() ? revised : revisions === 0 ? draft : '';
+  if (!latest || latest.length > DRAFT_MAX_CHARS) return null;
+  return { draft, revised: latest, qcHistory, revisions };
+}
+
+function normalizeUsage(value: unknown): ChatUsage {
+  const usage = value && typeof value === 'object' ? value as Partial<ChatUsage> : {};
+  const read = (amount: unknown) =>
+    typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0 ? amount : 0;
+  return { prompt: read(usage.prompt), completion: read(usage.completion) };
+}
+
+function normalizePlan(value: unknown): Plan {
+  const plan = value && typeof value === 'object' ? value as Partial<Plan> : {};
+  return {
+    plan: typeof plan.plan === 'string' ? plan.plan : '',
+    subtasks: Array.isArray(plan.subtasks) ? plan.subtasks.filter(isSubtask).slice(0, 8) : [],
+  };
+}
+
+type Event = { type: string; [key: string]: unknown };
+
+function isRunId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,96}$/.test(value);
+}
+
 export async function POST(req: Request) {
-  const body = await req.json().catch(() => ({}));
-  const lang = normalizeLang(body?.lang);
-  const mode = body?.mode === 'resume' ? 'resume' : 'run';
-  const task = typeof body?.task === 'string' ? body.task.trim() : '';
-  if (!task) {
-    return NextResponse.json({ error: serverText(lang, '请先输入任务', 'Enter a task first') }, { status: 400 });
+  const parsed: unknown = await req.json().catch(() => null);
+  const body = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {};
+  const lang = normalizeLang(body.lang);
+  const suppliedRunId = body.runId;
+  if (suppliedRunId !== undefined && !isRunId(suppliedRunId)) {
+    return Response.json({ error: serverText(lang, '运行编号无效', 'Invalid run identifier') }, { status: 400 });
   }
+  const runId = suppliedRunId ?? crypto.randomUUID();
+  const previousRunId = isRunId(body.previousRunId) ? body.previousRunId : undefined;
+  const reject = (error: string) => Response.json({ error, runId }, { status: 400 });
+  const mode = body.mode === 'resume-quality' ? 'resume-quality'
+    : body.mode === 'resume' || body.mode === 'retry-expert' ? 'resume' : 'run';
+  const task = typeof body.task === 'string' ? body.task.trim() : '';
+  if (!task) return reject(serverText(lang, '请先输入任务', 'Enter a task first'));
   if (Array.from(task).length > TASK_MAX_CHARS) {
-    return NextResponse.json(
-      {
-        error: serverText(
-          lang,
-          `任务过长，请控制在 ${TASK_MAX_CHARS} 字以内`,
-          `Task is too long, keep it under ${TASK_MAX_CHARS} characters`,
-        ),
-      },
-      { status: 400 },
-    );
+    return reject(serverText(
+      lang,
+      `任务过长，请控制在 ${TASK_MAX_CHARS} 字以内`,
+      `Task is too long, keep it under ${TASK_MAX_CHARS} characters`,
+    ));
   }
-  const reference = typeof body?.reference === 'string' ? body.reference.trim() : '';
+  const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
   if (Array.from(reference).length > REFERENCE_MAX_CHARS) {
-    return NextResponse.json(
-      {
-        error: serverText(
-          lang,
-          `参考资料过长，请控制在 ${REFERENCE_MAX_CHARS} 字以内`,
-          `Reference is too long, keep it under ${REFERENCE_MAX_CHARS} characters`,
-        ),
-      },
-      { status: 400 },
-    );
+    return reject(serverText(
+      lang,
+      `参考资料过长，请控制在 ${REFERENCE_MAX_CHARS} 字以内`,
+      `Reference is too long, keep it under ${REFERENCE_MAX_CHARS} characters`,
+    ));
   }
-  const historyRef = typeof body?.historyRef === 'string' ? body.historyRef.slice(0, 2000) : '';
-  const requestedExperts: unknown = body?.experts;
-  const selectedExperts: SelectedExpert[] = Array.isArray(requestedExperts)
+  const historyRef = typeof body.historyRef === 'string' ? body.historyRef.slice(0, 2000) : '';
+  const requestedExperts = body.experts;
+  const selectedExperts = Array.isArray(requestedExperts)
     ? ALLOWED_EXPERTS.filter((agent) => requestedExperts.includes(agent))
     : [...ALLOWED_EXPERTS];
   if (selectedExperts.length === 0) {
-    return NextResponse.json(
-      { error: serverText(lang, '请至少选择一个专家', 'Select at least one expert') },
-      { status: 400 },
-    );
+    return reject(serverText(lang, '请至少选择一个专家', 'Select at least one expert'));
   }
-  const searchEnabled = body?.search !== false;
+  const resumeQuality = mode === 'resume-quality' ? normalizeQualityCheckpoint(body) : null;
+  if (mode === 'resume-quality' && !resumeQuality) {
+    return reject(serverText(lang, '无法读取质检存档', 'The QA checkpoint is invalid'));
+  }
+  const retrySubtask = mode === 'resume' && isSubtask(body.retrySubtask) ? body.retrySubtask : null;
+  if (mode === 'resume' && (!retrySubtask || body.retryAgent !== retrySubtask.agent || !selectedExperts.includes(retrySubtask.agent))) {
+    return reject(serverText(lang, '重试专家或子任务不匹配', 'The retry expert or subtask does not match'));
+  }
 
   const encoder = new TextEncoder();
-  let clientGone = false;
-  const CANCELLED = '__client_cancelled__';
+  const started = Date.now();
+  const cancellation = new AbortController();
+  const signal = cancellation.signal;
+  let phase = 'start';
+  let terminal: 'done' | 'error' | undefined;
+  let disconnected: 'request_abort' | 'response_cancel' | undefined;
+  const log = (event: string, data: Record<string, unknown> = {}) =>
+    console.info('[api/run]', JSON.stringify({ runId, previousRunId, mode, event, phase, elapsedMs: Date.now() - started, ...data }));
+  const disconnect = (reason: typeof disconnected) => {
+    if (signal.aborted || terminal) return;
+    disconnected = reason;
+    log('disconnect', { reason });
+    cancellation.abort();
+  };
+  const onAbort = () => disconnect('request_abort');
+  req.signal.addEventListener('abort', onAbort, { once: true });
+  if (req.signal.aborted) onAbort();
 
-  const stream = new ReadableStream({
-    async start(controller) {
-      const send = (obj: unknown) => {
-        if (clientGone) return;
-        controller.enqueue(encoder.encode(JSON.stringify(obj) + '\n'));
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (event: Event) => {
+        if (signal.aborted) return false;
+        const chunk = encoder.encode(JSON.stringify({ ...event, runId }) + '\n');
+        try {
+          controller.enqueue(chunk);
+        } catch {
+          disconnect('response_cancel');
+          return false;
+        }
+        if (event.type === 'done' || event.type === 'error') terminal = event.type;
+        return true;
       };
-      const throwIfCancelled = () => {
-        if (clientGone) throw new Error(CANCELLED);
+      const stage = (agent: string, status: string, detail?: string) => {
+        if (status === 'running' && !signal.aborted) {
+          phase = agent;
+          log('stage');
+        }
+        send({ type: 'stage', agent, status, detail });
       };
+      const error = (message: string) => send({ type: 'error', error: message, phase });
+      const prepareDraft = selectedExperts.includes('coder') ? (value: string) => value.trim() : stripCodeBlocks;
+      const storedResults = normalizeResults(body.results);
+      const storedPlan = normalizePlan(body.plan);
 
-      /** 汇总 → 质检 → 修订，两条路径共用。 */
-      const runQuality = async (
-        baseTask: string,
-        results: ExpertResult[],
-        planSubtasks: Subtask[],
-        missing: SelectedExpert[],
-      ) => {
-        const doneResults = results.filter((item) => item.status === 'done' && item.output);
-        let draft = await summarize(taskWithMissing(baseTask, missing, lang), doneResults, lang);
-        if (!draft) draft = doneResults.map((item) => item.output).join('\n\n');
-        send({ type: 'stage', agent: 'summarizer', status: 'done', detail: serverText(lang, `汇总 ${draft.length} 字`, `Synthesised ${draft.length} chars`) });
-
-        let current = draft;
-        const qcHistory: unknown[] = [];
-        let revisions = 0;
-        for (let i = 0; i < 2; i++) {
-          throwIfCancelled();
-          send({
-            type: 'stage',
-            agent: 'qc',
-            status: 'running',
-            detail: serverText(lang, `第 ${i + 1} 次质检`, `QA pass ${i + 1}`),
-          });
-          const qc = await checkQuality(taskWithMissing(baseTask, missing, lang), current, lang);
-          qcHistory.push(qc);
-          send({
-            type: 'stage',
-            agent: 'qc',
-            status: 'done',
-            detail: serverText(
-              lang,
-              `${qc.score} 分，${qc.verdict === 'pass' ? '通过' : '不通过'}`,
-              `Score ${qc.score}, ${qc.verdict === 'pass' ? 'pass' : 'fail'}`,
-            ),
-          });
-          if (qc.verdict === 'pass') break;
-          throwIfCancelled();
-          send({ type: 'stage', agent: 'reviser', status: 'running' });
-          current = await revise(taskWithMissing(baseTask, missing, lang), current, qc.feedback, lang);
-          revisions += 1;
-          send({
-            type: 'stage',
-            agent: 'reviser',
-            status: 'done',
-            detail: serverText(lang, `第 ${revisions} 轮修订完成`, `Revision ${revisions} done`),
-          });
-        }
-        if (revisions === 0) send({ type: 'stage', agent: 'reviser', status: 'inactive' });
-        const finalDraft = selectedExperts.includes('coder') ? current : stripCodeBlocks(current);
-        const lastQc = qcHistory[qcHistory.length - 1] as { verdict?: string } | undefined;
-        const finalVerdict = lastQc?.verdict === 'pass' ? 'pass' : qcHistory.length > 0 ? 'fail' : 'none';
-        const quality = {
-          draft,
-          qcHistory,
-          revisions,
-          final: finalDraft + (lang === 'en' ? FOOTER_EN : FOOTER_ZH),
-          revised: finalDraft,
-          finalVerdict,
-          usage: getTokenUsage(),
-          missing,
-        };
-        send({ type: 'done', plan: { plan: '', subtasks: planSubtasks }, results, quality });
-      };
-
-      try {
-        throwIfCancelled();
-        resetTokenUsage();
-
-        // ---------- 单专家重试：只重跑一个专家，成功后继续走汇总质检 ----------
-        if (mode === 'resume') {
-          const agent = body?.retryAgent;
-          const subtask = body?.retrySubtask;
-          if (typeof agent !== 'string' || !isSubtask(subtask)) {
-            send({ type: 'error', error: serverText(lang, '重试参数不完整', 'Retry payload is incomplete') });
-            return;
-          }
-          if (!selectedExperts.includes(agent as SelectedExpert)) {
-            send({ type: 'error', error: serverText(lang, '该专家本轮未参与', 'This expert is not in this run') });
-            return;
-          }
-          const existing = normalizeResults(body?.results);
-          send({ type: 'stage', agent: subtask.agent, status: 'running', detail: serverText(lang, '单独重试中', 'Retrying this expert') });
-          const researchContext = existing
-            .filter((item) => item.agent === 'research' && item.status === 'done')
-            .map((item) => item.output)
-            .join('\n\n');
-          const result = await runExpert(subtask, researchContext, reference, historyRef, lang);
-          send({ type: 'expert', result });
-          if (result.status !== 'done') {
-            send({
-              type: 'stage',
-              agent: subtask.agent,
-              status: 'failed',
-              detail: result.error || serverText(lang, '重试仍失败', 'Retry failed'),
-            });
-            send({ type: 'error', error: result.error || serverText(lang, '重试仍失败', 'Retry failed') });
-            return;
-          }
-          send({
-            type: 'stage',
-            agent: subtask.agent,
-            status: 'done',
-            detail: serverText(lang, `重试成功，输出 ${result.output.length} 字`, `Retry succeeded, ${result.output.length} chars`),
-          });
-          const unique = [...existing.filter((item) => item.subtaskId !== result.subtaskId), result];
-          const missing = ALLOWED_EXPERTS.filter(
-            (name) => selectedExperts.includes(name) && unique.some((item) => item.agent === name && item.status === 'failed'),
-          );
-          send({ type: 'stage', agent: 'summarizer', status: 'running' });
-          await runQuality(task, unique, [], missing);
-          return;
-        }
-
-        // ---------- 正常一轮 ----------
-        send({ type: 'stage', agent: 'dispatcher', status: 'running' });
-        const dispatched = await dispatchTask(task, lang);
-        const plan = {
-          ...dispatched,
-          subtasks: dispatched.subtasks.filter((subtask) => selectedExperts.includes(subtask.agent)),
-        };
-        send({
-          type: 'stage',
-          agent: 'dispatcher',
-          status: 'done',
-          detail: serverText(lang, `拆出 ${plan.subtasks.length} 个子任务`, `Split into ${plan.subtasks.length} subtasks`),
-        });
-        send({ type: 'plan', plan });
-
-        // 调度官取一次当前时间：MCP 的 get_current_time，让时间敏感任务有准确日期
-        let timeContext = '';
-        const clock = await callMcpTool('get_current_time', { timezone: 'Asia/Shanghai' });
-        if (clock.ok) {
-          const payload = readMcpPayload(clock.result) as { iso?: string; local?: string } | null;
-          if (payload?.iso) {
-            timeContext = `\n\n当前时间：${payload.local ?? payload.iso}（${payload.iso}）`;
-            send({
-              type: 'tool',
-              name: 'get_current_time',
-              via: 'mcp',
-              ok: true,
-              count: 1,
-              detail: serverText(
-                lang,
-                `调用了 get_current_time，返回 ${payload.local ?? payload.iso}`,
-                `Called get_current_time, ${payload.local ?? payload.iso}`,
-              ),
-            });
-          }
-        }
-
-        // 联网检索：MCP → 本地直调 → 模型知识
-        let searchContext = '';
-        if (searchEnabled) {
-          throwIfCancelled();
-          const { trace, sources, configured } = await resolveSources(task.slice(0, 160));
-          send({
-            type: 'tool',
-            name: 'web_search',
-            via: trace.via,
-            ok: trace.ok,
-            count: trace.count,
-            error: trace.error,
-            detail: trace.ok
-              ? serverText(lang, `调用了 web_search，返回 ${trace.count} 条`, `Called web_search, ${trace.count} results`)
-              : serverText(lang, '联网检索不可用，改用模型知识', 'Web search unavailable, using model knowledge'),
-          });
-          send({ type: 'sources', sources, configured, enabled: true });
-          searchContext = formatSearchContext(sources, lang);
-        } else {
-          send({ type: 'sources', sources: [], configured: true, enabled: false });
-        }
-        const groundedReference = [reference, searchContext, timeContext].filter(Boolean).join('\n\n');
-
-        if (plan.subtasks.length === 0) {
-          (['research', 'writer', 'coder'] as const).forEach((agent) =>
-            send({ type: 'stage', agent, status: 'inactive' }),
-          );
-          send({
-            type: 'error',
-            error: serverText(
-              lang,
-              '调度结果中没有所选专家的子任务，请重试或调整专家选择',
-              'No subtasks matched the selected experts. Retry or change the expert selection.',
-            ),
-          });
-          return;
-        }
-
-        const active = new Set(plan.subtasks.map((subtask) => subtask.agent));
-        (['research', 'writer', 'coder'] as const).forEach((agent) => {
-          if (!selectedExperts.includes(agent) || !active.has(agent)) {
-            send({ type: 'stage', agent, status: 'inactive' });
-          }
-        });
-
-        const researchTasks = plan.subtasks.filter((subtask) => subtask.agent === 'research');
-        const otherTasks = plan.subtasks.filter((subtask) => subtask.agent !== 'research');
-        researchTasks.forEach((subtask) => send({ type: 'stage', agent: subtask.agent, status: 'running' }));
-        throwIfCancelled();
-        const rawResearchResults = await Promise.all(
-          researchTasks.map((subtask) => runExpert(subtask, '', groundedReference, historyRef, lang)),
-        );
-        const researchResults = selectedExperts.includes('coder')
-          ? rawResearchResults
-          : rawResearchResults.map((result) => ({ ...result, output: stripCodeBlocks(result.output) }));
-        researchResults.forEach((result) =>
-          send({
-            type: 'stage',
-            agent: result.agent,
-            status: result.status,
-            detail:
-              result.status === 'done'
-                ? serverText(lang, `输出 ${result.output.length} 字`, `${result.output.length} chars`)
-                : result.error || serverText(lang, '执行失败', 'Failed'),
-          }),
-        );
-        const researchContext = researchResults
-          .filter((result) => result.status === 'done')
-          .map((result) => result.output)
-          .join('\n\n');
-        otherTasks.forEach((subtask) => send({ type: 'stage', agent: subtask.agent, status: 'running' }));
-        throwIfCancelled();
-        const rawOtherResults = await Promise.all(
-          otherTasks.map((subtask) => runExpert(subtask, researchContext, groundedReference, historyRef, lang)),
-        );
-        const otherResults = selectedExperts.includes('coder')
-          ? rawOtherResults
-          : rawOtherResults.map((result) => ({ ...result, output: stripCodeBlocks(result.output) }));
-        otherResults.forEach((result) =>
-          send({
-            type: 'stage',
-            agent: result.agent,
-            status: result.status,
-            detail:
-              result.status === 'done'
-                ? serverText(lang, `输出 ${result.output.length} 字`, `${result.output.length} chars`)
-                : result.error || serverText(lang, '执行失败', 'Failed'),
-          }),
-        );
-
-        const byId = new Map<string, ExpertResult>();
-        [...researchResults, ...otherResults].forEach((result) => byId.set(result.subtaskId, result));
-        const results = plan.subtasks.map((subtask) => byId.get(subtask.id)).filter(Boolean) as ExpertResult[];
-
-        if (!results.some((result) => result.status === 'done' && result.output)) {
-          send({
-            type: 'stage',
-            agent: 'summarizer',
-            status: 'failed',
-            detail: serverText(lang, '没有可用专家输出', 'No usable expert output'),
-          });
-          send({ type: 'stage', agent: 'qc', status: 'inactive' });
-          send({ type: 'stage', agent: 'reviser', status: 'inactive' });
-          const firstError = results.find((result) => result.status === 'failed')?.error;
-          send({
-            type: 'error',
-            error: firstError || serverText(lang, '所有专家执行失败，请重试', 'Every expert failed, try again'),
-          });
-          return;
-        }
-
-        send({ type: 'stage', agent: 'summarizer', status: 'running' });
-        throwIfCancelled();
+      const runQuality = async (results: ExpertResult[], plan: Plan, saved: QualityCheckpoint | null = null) => {
         const missing = selectedExperts.filter((agent) =>
           results.some((result) => result.agent === agent && result.status === 'failed'),
         );
-        await runQuality(task, results, plan.subtasks, missing);
-      } catch (error) {
-        if (!(error instanceof Error && error.message === CANCELLED)) {
-          const message = error instanceof Error ? error.message : serverText(lang, '执行失败', 'Execution failed');
-          try {
-            send({ type: 'error', error: message });
-          } catch {
-            // 连接已断开，发不出去就丢弃
+        const workingTask = taskWithMissing(task, missing, lang);
+        const checkpoint = (next: QualityCheckpoint) => {
+          if (send({ type: 'checkpoint', ...next, results, missing, usage: getTokenUsage() })) {
+            log('checkpoint', { chars: next.revised.length, reviews: next.qcHistory.length, revisions: next.revisions });
+          }
+        };
+        let initial = saved;
+        if (!initial) {
+          const doneResults = results.filter((item) => item.status === 'done' && item.output);
+          stage('summarizer', 'running');
+          const synthesized = await summarize(workingTask, doneResults, lang, reference);
+          signal.throwIfAborted();
+          const draft = prepareDraft(synthesized) || prepareDraft(doneResults.map((item) => item.output).join('\n\n'));
+          if (!draft) {
+            stage('summarizer', 'failed');
+            error(serverText(lang, '没有可用的汇总内容', 'No usable draft was produced'));
+            return;
+          }
+          initial = { draft, revised: draft, qcHistory: [], revisions: 0 };
+          checkpoint(initial);
+          stage('summarizer', 'done', serverText(lang, `汇总 ${draft.length} 字`, `Synthesised ${draft.length} chars`));
+        }
+
+        const reviewComplete = (review: QcResult) => {
+          const hardCheckFailed = review.checks?.some((check) => check.status !== 'pass');
+          const verdict = review.verdict === 'pass'
+            ? serverText(lang, '通过', 'passed')
+            : review.score >= 80 && hardCheckFailed
+              ? serverText(lang, '关键要求未通过', 'key requirements not met')
+              : serverText(lang, '不通过', 'did not pass');
+          stage('qc', 'done', serverText(lang, `${review.score} 分 · ${verdict}`, `Score ${review.score} · ${verdict}`));
+        };
+        phase = 'qc';
+        const priorReview = initial.qcHistory.length === initial.revisions + 1;
+        const outcome = await reviewDraft(initial, { task: workingTask, requirementTask: task, reference, lang, signal, prepareDraft }, {
+          onCheckStart: (round) => stage('qc', 'running', serverText(lang, `第 ${round} 次质检`, `QA pass ${round}`)),
+          onCheckComplete: reviewComplete,
+          onRevisionStart: () => stage('reviser', 'running'),
+          onRevisionComplete: (round) =>
+            stage('reviser', 'done', serverText(lang, `第 ${round} 轮修订完成`, `Revision ${round} done`)),
+          onCheckpoint: checkpoint,
+        });
+        const finalReview = outcome.qcHistory.at(-1)!;
+        if (priorReview && initial.qcHistory.length === outcome.qcHistory.length) reviewComplete(finalReview);
+        if (outcome.revisions === 0) stage('reviser', 'inactive');
+        const quality = {
+          ...outcome,
+          final: outcome.revised + (lang === 'en' ? FOOTER_EN : FOOTER_ZH),
+          finalVerdict: finalReview.verdict,
+          usage: getTokenUsage(),
+          missing,
+        };
+        send({ type: 'done', plan, results, quality });
+      };
+
+      const exerciseExpert = async (subtask: Subtask, researchContext: string, sourceReference: string) => {
+        const raw = await runExpert(subtask, researchContext, sourceReference, historyRef, lang);
+        signal.throwIfAborted();
+        const result = { ...raw, output: prepareDraft(raw.output) };
+        send({ type: 'expert', result });
+        return result;
+      };
+
+      const finishExpert = (agent: SelectedExpert, results: ExpertResult[]) => {
+        const failure = results.find((result) => result.status === 'failed');
+        if (failure) {
+          stage(agent, 'failed', failure.error || serverText(lang, '执行失败', 'Failed'));
+          return;
+        }
+        const chars = results.reduce((total, result) => total + result.output.length, 0);
+        stage(agent, 'done', serverText(lang, `输出 ${chars} 字`, `${chars} chars`));
+      };
+
+      log('start');
+      const heartbeat = setInterval(() => send({ type: 'heartbeat' }), HEARTBEAT_MS);
+      void withChatContext(signal, mode === 'run' ? normalizeUsage(null) : normalizeUsage(body.usage), async () => {
+        try {
+          signal.throwIfAborted();
+
+          if (resumeQuality) {
+            await runQuality(storedResults, storedPlan, resumeQuality);
+            return;
+          }
+
+          if (retrySubtask) {
+            stage(retrySubtask.agent, 'running', serverText(lang, '单独重试中', 'Retrying this expert'));
+            const researchContext = storedResults
+              .filter((item) => item.agent === 'research' && item.status === 'done')
+              .map((item) => item.output)
+              .join('\n\n');
+            const result = await exerciseExpert(retrySubtask, researchContext, reference);
+            const results = [...storedResults.filter((item) => item.subtaskId !== result.subtaskId), result];
+            finishExpert(retrySubtask.agent, results.filter((item) => item.agent === retrySubtask.agent));
+            if (result.status !== 'done') {
+              error(result.error || serverText(lang, '重试仍失败', 'Retry failed'));
+              return;
+            }
+            await runQuality(results, storedPlan);
+            return;
+          }
+
+          stage('dispatcher', 'running');
+          const dispatched = await dispatchTask(task, lang);
+          signal.throwIfAborted();
+          const plan = {
+            ...dispatched,
+            subtasks: dispatched.subtasks.filter((subtask) => selectedExperts.includes(subtask.agent)),
+          };
+          send({ type: 'plan', plan });
+          stage('dispatcher', 'done', serverText(lang, `拆出 ${plan.subtasks.length} 个子任务`, `Split into ${plan.subtasks.length} subtasks`));
+
+          phase = 'tools';
+          let timeContext = '';
+          const clock = await callMcpTool('get_current_time', { timezone: 'Asia/Shanghai' });
+          signal.throwIfAborted();
+          if (clock.ok) {
+            const payload = readMcpPayload(clock.result) as { iso?: string; local?: string } | null;
+            if (payload?.iso) {
+              const clockTime = payload.local ?? payload.iso;
+              timeContext = `\n\n当前时间：${clockTime}（${payload.iso}）`;
+              send({
+                type: 'tool', name: 'get_current_time', via: 'mcp', ok: true, count: 1,
+                detail: serverText(lang, `调用了 get_current_time，返回 ${clockTime}`, `Called get_current_time, ${clockTime}`),
+              });
+            }
+          }
+
+          let searchContext = '';
+          if (body.search !== false) {
+            const { trace, sources, configured } = await resolveSources(task.slice(0, 160));
+            signal.throwIfAborted();
+            send({
+              type: 'tool', name: 'web_search', ...trace,
+              detail: trace.ok
+                ? serverText(lang, `调用了 web_search，返回 ${trace.count} 条`, `Called web_search, ${trace.count} results`)
+                : serverText(lang, '联网检索不可用，改用模型知识', 'Web search unavailable, using model knowledge'),
+            });
+            send({ type: 'sources', sources, configured, enabled: true });
+            searchContext = formatSearchContext(sources, lang);
+          } else {
+            send({ type: 'sources', sources: [], configured: true, enabled: false });
+          }
+          const groundedReference = [reference, searchContext, timeContext].filter(Boolean).join('\n\n');
+          const active = new Set(plan.subtasks.map((subtask) => subtask.agent));
+          ALLOWED_EXPERTS.filter((agent) => !active.has(agent)).forEach((agent) => stage(agent, 'inactive'));
+          if (plan.subtasks.length === 0) {
+            error(serverText(
+              lang,
+              '调度结果中没有所选专家的子任务，请重试或调整专家选择',
+              'No subtasks matched the selected experts. Retry or change the expert selection.',
+            ));
+            return;
+          }
+
+          const dispatchExperts = async (subtasks: Subtask[], context: string) => {
+            const agents = new Set(subtasks.map((subtask) => subtask.agent));
+            const groups = await Promise.all([...agents].map(async (agent) => {
+              stage(agent, 'running');
+              const group = subtasks.filter((subtask) => subtask.agent === agent);
+              const results = await Promise.all(group.map((subtask) => exerciseExpert(subtask, context, groundedReference)));
+              finishExpert(agent, results);
+              return results;
+            }));
+            return groups.flat();
+          };
+          const researchResults = await dispatchExperts(plan.subtasks.filter((subtask) => subtask.agent === 'research'), '');
+          const researchContext = researchResults.filter((result) => result.status === 'done').map((result) => result.output).join('\n\n');
+          const otherResults = await dispatchExperts(plan.subtasks.filter((subtask) => subtask.agent !== 'research'), researchContext);
+          const byId = new Map([...researchResults, ...otherResults].map((result) => [result.subtaskId, result]));
+          const results = plan.subtasks.flatMap((subtask) => byId.get(subtask.id) ?? []);
+          if (!results.some((result) => result.status === 'done' && result.output)) {
+            stage('summarizer', 'failed', serverText(lang, '没有可用专家输出', 'No usable expert output'));
+            stage('qc', 'inactive');
+            stage('reviser', 'inactive');
+            const detail = results.find((result) => result.status === 'failed')?.error;
+            error(detail || serverText(lang, '所有专家执行失败，请重试', 'Every expert failed, try again'));
+            return;
+          }
+
+          await runQuality(results, plan);
+        } catch (exception) {
+          if (!signal.aborted) {
+            const failure = exception instanceof Error ? exception : undefined;
+            const cause = failure?.cause;
+            const causeCode = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' &&
+              /^[A-Z0-9_]+$/.test(cause.code) ? cause.code : undefined;
+            log('failure', {
+              errorName: failure?.name,
+              causeName: cause instanceof Error ? cause.name : undefined,
+              causeCode,
+              upstreamStatus: failure instanceof DeepSeekHttpError ? failure.status : undefined,
+            });
+            error(failure?.message || serverText(lang, '执行失败', 'Execution failed'));
+          }
+        } finally {
+          clearInterval(heartbeat);
+          req.signal.removeEventListener('abort', onAbort);
+          log('close', { terminal: terminal ?? 'interrupted', reason: disconnected });
+          if (!signal.aborted || disconnected !== 'response_cancel') {
+            try {
+              controller.close();
+            } catch {
+              // The connection can close before the underlying request signals abort.
+            }
           }
         }
-      } finally {
-        try {
-          controller.close();
-        } catch {
-          // 连接已断开时关闭会抛错，忽略
-        }
-      }
+      });
     },
     cancel() {
-      clientGone = true;
+      disconnect('response_cancel');
     },
   });
 
   return new Response(stream, {
-    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' },
+    headers: {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Accel-Buffering': 'no',
+      'X-Run-Id': runId,
+    },
   });
 }
 

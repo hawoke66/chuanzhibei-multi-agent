@@ -62,24 +62,32 @@ export default function AgentDag({
     const status = agentStatus[id].status;
     return status === 'running' || status === 'done';
   };
+  const starColor = (id: AgentId) => {
+    const status = agentStatus[id].status;
+    if (status === 'failed') return '#e09393';
+    if (status === 'interrupted') return '#dbc092';
+    return reached(id) ? '#f3f0ff' : '#68718b';
+  };
 
   return (
-    <div>
-      <ol className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 sm:hidden">
-        {AGENT_IDS.map((id, index) => {
+    <div className="flex flex-col">
+      <ol className="order-2 mt-2 grid grid-cols-2 gap-x-3 gap-y-2 sm:hidden">
+        {AGENT_IDS.map((id) => {
           const state = agentStatus[id];
           const inactive = state.status === 'inactive';
           return (
-            <li key={id} className="flex items-center gap-1.5">
+            <li key={id} className="flex min-w-0 items-center gap-1.5" data-node={id} data-status={state.status}>
               <StarDot state={state.status} size={11} />
-              <span className={`caption-5 ${inactive ? 'text-ink-3' : 'text-ink-2'}`}>{agentLabel(id)}</span>
-              {index < AGENT_IDS.length - 1 && <span className="caption-5 text-ink-3">→</span>}
+              <div className={`caption-5 min-w-0 ${inactive ? 'text-ink-3' : 'text-ink-2'}`}>
+                <span className="block leading-tight">{agentLabel(id)}</span>
+                <span className="block leading-tight text-ink-3">{statusLabel(state.status)}</span>
+              </div>
             </li>
           );
         })}
       </ol>
 
-      <div className="relative mx-auto mt-1 hidden aspect-[900/560] w-full max-w-[760px] sm:block">
+      <div className="relative mx-auto mt-1 aspect-[900/560] w-full max-w-[740px]">
         <svg viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} className="absolute inset-0 h-full w-full" aria-hidden="true">
           <defs>
             <linearGradient id="beam-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -90,7 +98,10 @@ export default function AgentDag({
           </defs>
           {EDGES.map(([from, to], index) => {
             const point = edgePoints(NODES[from], NODES[to], 34);
-            const active = reached(NODES[to].id);
+            const fromId = NODES[from].id;
+            const toId = NODES[to].id;
+            const active = reached(fromId) && reached(toId);
+            const live = active && (agentStatus[fromId].status === 'running' || agentStatus[toId].status === 'running');
             return (
               <path
                 key={`${from}-${to}`}
@@ -99,17 +110,22 @@ export default function AgentDag({
                 stroke={active ? 'url(#beam-gradient)' : 'rgba(167, 176, 200, 0.16)'}
                 strokeWidth={active ? 2.2 : 1.4}
                 strokeLinecap="round"
-                className={active ? 'beam-flow' : undefined}
+                className={live ? 'beam-flow' : undefined}
                 style={{ animationDelay: `${index * 130}ms` }}
               />
             );
           })}
+          {NODES.map((node) => (
+            <g key={node.id} className="sm:hidden" transform={`translate(${node.x}, ${node.y})`}>
+              {reached(node.id) && <circle r={25} fill={starColor(node.id)} opacity="0.1" />}
+              <path d="M0 -16Q2 -2 16 0 2 2 0 16 -2 2 -16 0 -2 -2 0 -16Z" fill={starColor(node.id)} />
+            </g>
+          ))}
         </svg>
 
         {NODES.map((node, index) => {
           const state = agentStatus[node.id];
           const inactive = state.status === 'inactive';
-          const failed = state.status === 'failed';
           // 文字挂在星星外侧，星星之间只连线，避免线压字
           const side = node.labelSide ?? 'bottom';
           const labelClass =
@@ -123,11 +139,13 @@ export default function AgentDag({
           return (
             <div
               key={node.id}
-              className={`absolute -translate-x-1/2 -translate-y-1/2 ${inactive ? 'opacity-45' : ''}`}
+              className={`absolute hidden -translate-x-1/2 -translate-y-1/2 sm:block ${inactive ? 'opacity-45' : ''}`}
               style={{ left: `${(node.x / VIEW_W) * 100}%`, top: `${(node.y / VIEW_H) * 100}%` }}
+              data-node={node.id}
+              data-status={state.status}
             >
               <div
-                className="star-node relative flex items-center justify-center"
+                className={`relative flex items-center justify-center ${state.status === 'running' ? 'star-node' : ''}`}
                 style={{
                   width: node.size * 2.2,
                   height: node.size * 2.2,
@@ -146,7 +164,7 @@ export default function AgentDag({
                         ? 'radial-gradient(circle, rgba(255,255,255,0.55) 0%, rgba(169,155,245,0.32) 34%, transparent 68%)'
                         : state.status === 'done'
                           ? 'radial-gradient(circle, rgba(255,255,255,0.42) 0%, rgba(169,155,245,0.22) 34%, transparent 68%)'
-                          : 'radial-gradient(circle, rgba(255,255,255,0.22) 0%, rgba(169,155,245,0.1) 38%, transparent 70%)',
+                          : 'none',
                   }}
                 />
                 <svg
@@ -159,7 +177,7 @@ export default function AgentDag({
                 >
                   <path
                     d="M12 0c.5 7.4 4.6 11.5 12 12-7.4.5-11.5 4.6-12 12-.5-7.4-4.6-11.5-12-12C7.4 11.5 11.5 7.4 12 0Z"
-                    fill={failed ? '#ff7a7a' : '#ffffff'}
+                    fill={starColor(node.id)}
                   />
                 </svg>
               </div>

@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "多智能体协作台 · 蜂群小队",
   description:
-    "一个任务派给调度、调研、文案、代码四个专家并行完成，汇总后质检，满 80 分才交付。",
+    "把活动通知、预算与宣传要求整理成可执行方案。质检总分达到 80 分且所有适用的关键要求通过，成果即通过验收。",
   openGraph: {
     title: "多智能体协作台",
     description: "让小团队低成本拥有一个 AI 团队",

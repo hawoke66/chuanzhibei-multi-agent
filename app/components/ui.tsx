@@ -3,6 +3,7 @@
 import { Fragment, useLayoutEffect, useRef, type ComponentType, type ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import type { IconProps } from '@phosphor-icons/react';
+import type { AgentStatus } from '../copy';
 
 /* ============================================================
    全站基础件
@@ -28,14 +29,14 @@ export function Glyph({
   return <Component size={size} weight="regular" className={className} aria-hidden="true" />;
 }
 
-export type StarState = 'waiting' | 'running' | 'done' | 'failed' | 'inactive';
-
-const STAR_TONE: Record<StarState, string> = {
+const STAR_TONE: Record<AgentStatus, string> = {
   waiting: 'text-ink-3',
   running: 'text-accent',
   done: 'text-ink',
   failed: 'text-danger',
   inactive: 'text-ink-3 opacity-35',
+  interrupted: 'text-warn',
+  cancelled: 'text-ink-3',
 };
 
 export function StarDot({
@@ -43,7 +44,7 @@ export function StarDot({
   size = 12,
   className = '',
 }: {
-  state: StarState;
+  state: AgentStatus;
   size?: number;
   className?: string;
 }) {
@@ -72,7 +73,7 @@ export function StarDot({
       )}
       <path
         d="M8 0.7 9.5 6.5 15.3 8 9.5 9.5 8 15.3 6.5 9.5 0.7 8 6.5 6.5Z"
-        fill={state === 'waiting' || state === 'inactive' ? 'none' : 'currentColor'}
+        fill={state === 'done' || state === 'running' || state === 'failed' ? 'currentColor' : 'none'}
         stroke="currentColor"
         strokeLinejoin="round"
         strokeWidth={state === 'waiting' ? 0.9 : 0.5}

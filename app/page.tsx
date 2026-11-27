@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import { useEffect, useRef, useState } from 'react';
 import { extractFileText, FileImportError, isImageFile, REFERENCE_CHAR_LIMIT } from '../lib/import-file';
@@ -18,14 +18,8 @@ import {
 } from './copy';
 import type {
   Attachment,
-  ExpertResult,
   HistoryItem,
-  QualityOutcome,
   RunSnapshot,
-  SourcesState,
-  Subtask,
-  ToolTrace,
-  WebSource,
 } from './types';
 import { copyText, countCharacters } from './format';
 import {
@@ -40,7 +34,11 @@ import {
   type PluginManifest,
   type PluginState,
 } from '../lib/plugins';
-import { TASK_TEMPLATES, type TaskTemplate } from '../lib/task-templates';
+import { CAMPUS_CASE, TASK_TEMPLATES, type TaskTemplate } from '../lib/task-templates';
+import {
+  applyRunEvent, createRun, initialAgentStatus, readRunEvents, restoreRun, RUN_STORAGE_KEY, stopRun,
+  type RunConfig, type WorkRun,
+} from './run-state';
 import AgentDag from './components/dag';
 import Experts from './components/experts';
 import Flow from './components/flow';
@@ -62,14 +60,6 @@ const HISTORY_KEY = 'chuanzhibei-history';
 const HISTORY_LIMIT = 10;
 const MANIFEST_MAX_BYTES = 64 * 1024;
 const SECTION_IDS = ['intro', 'dispatch', 'experts', 'quality', 'result', 'epilogue'];
-
-function initialStatus(): Record<AgentId, { status: AgentStatus; detail: string }> {
-  const out = {} as Record<AgentId, { status: AgentStatus; detail: string }>;
-  AGENT_IDS.forEach((id) => {
-    out[id] = { status: 'waiting', detail: '' };
-  });
-  return out;
-}
 
 function isHistoryItem(value: unknown): value is HistoryItem {
   if (!value || typeof value !== 'object') return false;
@@ -123,16 +113,10 @@ function nextAttachmentId(kind: 'img' | 'file'): string {
 export default function Home() {
   const [lang, setLang] = useState<Lang>('zh');
   const [task, setTask] = useState('');
-  const [plan, setPlan] = useState('');
-  const [subtasks, setSubtasks] = useState<Subtask[]>([]);
-  const [results, setResults] = useState<ExpertResult[]>([]);
-  const [quality, setQuality] = useState<QualityOutcome | null>(null);
-  const [agentStatus, setAgentStatus] = useState(initialStatus);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [retryable, setRetryable] = useState(false);
-  const [elapsed, setElapsed] = useState<number | null>(null);
-  const [resultTask, setResultTask] = useState('');
+  const [run, setRun] = useState<WorkRun | null>(null);
+  const runRef = useRef<WorkRun | null>(null);
+  const [inputError, setInputError] = useState('');
+  const loading = run?.status === 'running';
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [selectedHistory, setSelectedHistory] = useState<HistoryItem | null>(null);
@@ -151,10 +135,6 @@ export default function Home() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [parsingCount, setParsingCount] = useState(0);
   const [searchEnabled, setSearchEnabled] = useState(true);
-  const [sources, setSources] = useState<WebSource[]>([]);
-  const [sourcesState, setSourcesState] = useState<SourcesState>({ enabled: true, configured: true });
-  const [tools, setTools] = useState<ToolTrace[]>([]);
-  const [retryCounts, setRetryCounts] = useState<Record<string, number>>({});
   const [retryingAgent, setRetryingAgent] = useState<AgentName | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
   const [page, setPage] = useState(1);
@@ -169,19 +149,9 @@ export default function Home() {
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const attachmentsRef = useRef<Attachment[]>([]);
 
-  const startedAtRef = useRef(0);
-  const activeTaskRef = useRef('');
-  const lastRunConfigRef = useRef<{ task: string; reference: string; experts: AgentName[] }>({
-    task: '',
-    reference: '',
-    experts: ['research', 'writer', 'coder'],
-  });
-  const doneHandledRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const cancelRef = useRef(false);
-  const [cancelled, setCancelled] = useState(false);
+  const activeRequest = useRef<{ runId: string; controller: AbortController; startedAt: number; previousElapsed: number } | null>(null);
 
   useEffect(() => {
     try {
@@ -250,6 +220,7 @@ export default function Home() {
 
   useEffect(() => {
     langRef.current = lang;
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   }, [lang]);
 
   /* 打开页面时：恢复上次两次运行的结果（供对比），并读分享链接里的任务文本 */
@@ -267,10 +238,28 @@ export default function Home() {
       } catch {
         // 本地状态坏了就当没有
       }
+      try {
+        const saved = restoreRun(window.localStorage.getItem(RUN_STORAGE_KEY));
+        if (saved && !runRef.current) {
+          runRef.current = saved;
+          setRun(saved);
+          setTask(saved.task);
+          setReference(saved.reference);
+          setSelectedExperts({
+            research: saved.experts.includes('research'),
+            writer: saved.experts.includes('writer'),
+            coder: saved.experts.includes('coder'),
+          });
+          setSearchEnabled(saved.search);
+        }
+      } catch {
+        // The browser may disable local storage.
+      }
       const params = new URLSearchParams(window.location.search);
       const shared = params.get('task');
       if (shared) {
         setTask(shared);
+        setReference('');
         if (params.get('ref') === '1') {
           setImportNotice(TEXT[langRef.current].shareRefNote ?? TEXT.zh.shareRefNote);
         }
@@ -282,6 +271,7 @@ export default function Home() {
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      activeRequest.current?.controller.abort();
     };
   }, []);
 
@@ -305,7 +295,8 @@ export default function Home() {
     setPage(index);
     const target = document.getElementById(SECTION_IDS[index - 1]);
     if (!target) return;
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
   }
 
   // 滚动反推当前章节：以视口 42% 处为基准，最后一节到底时强制算尾声
@@ -314,6 +305,9 @@ export default function Home() {
     const update = () => {
       frame = 0;
       const probe = window.innerHeight * 0.42;
+      const intro = document.getElementById(SECTION_IDS[0]);
+      const introProgress = Math.min(1, Math.max(0, window.scrollY / Math.min(window.innerHeight * 0.54, 540)));
+      intro?.style.setProperty('--intro-progress', introProgress.toFixed(3));
       let current = 1;
       SECTION_IDS.forEach((id, index) => {
         const el = document.getElementById(id);
@@ -339,9 +333,11 @@ export default function Home() {
 
   /** 分享：只把任务文本编码进 URL；带参考资料时多一个 ref=1 标记，打开后提示重传。 */
   async function handleShare() {
-    const hasReference = reference.trim().length > 0 || attachments.length > 0;
+    const shareTask = selectedHistory?.task ?? run?.task ?? task;
+    const hasReference = selectedHistory ? false : run
+      ? Boolean(run.reference) : reference.trim().length > 0 || attachments.length > 0;
     const base = window.location.origin + window.location.pathname;
-    const url = base + '?task=' + encodeURIComponent(task.trim()) + (hasReference ? '&ref=1' : '');
+    const url = base + '?task=' + encodeURIComponent(shareTask.trim()) + (hasReference ? '&ref=1' : '');
     setShareLink('');
     setShareNotice('');
     const ok = await copyText(url);
@@ -349,94 +345,49 @@ export default function Home() {
     if (!ok) setShareLink(url);
   }
 
-  function handleEvent(ev: Record<string, unknown>) {
-    if (ev.type === 'stage') {
-      const agent = ev.agent as AgentId;
-      const status = ev.status as AgentStatus;
-      const detail = typeof ev.detail === 'string' ? ev.detail : '';
-      setAgentStatus((prev) => ({ ...prev, [agent]: { status, detail } }));
-      if (status === 'running' || status === 'done') {
-        if (agent === 'dispatcher') goToSection(2);
-        else if (agent === 'research' || agent === 'writer' || agent === 'coder') goToSection(3);
-        else if (agent === 'summarizer' || agent === 'qc' || agent === 'reviser') goToSection(4);
-      }
-    } else if (ev.type === 'plan') {
-      const p = ev.plan as { plan: string; subtasks: Subtask[] };
-      setPlan(p.plan || '');
-      setSubtasks(p.subtasks || []);
-    } else if (ev.type === 'done') {
-      const p = ev.plan as { plan: string; subtasks: Subtask[] } | undefined;
-      if (p?.plan) setPlan(p.plan);
-      if (p?.subtasks?.length) setSubtasks(p.subtasks);
-      setResults((ev.results as ExpertResult[]) || []);
-      const nextQuality = (ev.quality as QualityOutcome) || null;
-      setQuality(nextQuality);
-
-      const finishedElapsed = Number(((Date.now() - startedAtRef.current) / 1000).toFixed(1));
-      setElapsed(finishedElapsed);
-      setResultTask(activeTaskRef.current);
-      setRetryable(false);
-
-      if (nextQuality && !doneHandledRef.current) {
-        doneHandledRef.current = true;
-        const lastQc = nextQuality.qcHistory[nextQuality.qcHistory.length - 1];
-        const snapshot: RunSnapshot = {
-          task: activeTaskRef.current,
-          final: nextQuality.final,
-          score: lastQc?.score ?? null,
-          revisions: nextQuality.revisions,
-          elapsed: finishedElapsed,
-          time: new Date().toISOString(),
-          breakdown: lastQc?.breakdown,
-        };
-        const previousSnapshot = lastRunRef.current;
-        lastRunRef.current = snapshot;
-        setLastRun(snapshot);
-        setPreviousRun(previousSnapshot);
-        try {
-          window.localStorage.setItem('cz-last-run', JSON.stringify(snapshot));
-          if (previousSnapshot) {
-            window.localStorage.setItem('cz-prev-run', JSON.stringify(previousSnapshot));
-          }
-        } catch {
-          // 存不下就不存
-        }
-        goToSection(5);
-        const record: HistoryItem = {
-          task: activeTaskRef.current,
-          final: nextQuality.final,
-          score: lastQc?.score ?? 0,
-          revisions: nextQuality.revisions,
-          elapsed: finishedElapsed,
-          time: new Date().toISOString(),
-        };
-        setHistory((prev) => [record, ...prev].slice(0, HISTORY_LIMIT));
-      }
-    } else if (ev.type === 'tool') {
-      setTools((prev) => [
-        ...prev,
-        {
-          name: typeof ev.name === 'string' ? ev.name : 'tool',
-          via: ev.via === 'mcp' ? 'mcp' : ev.via === 'local' ? 'local' : 'none',
-          ok: ev.ok === true,
-          count: typeof ev.count === 'number' ? ev.count : 0,
-          detail: typeof ev.detail === 'string' ? ev.detail : '',
-          error: typeof ev.error === 'string' ? ev.error : undefined,
-        },
-      ]);
-    } else if (ev.type === 'sources') {
-      setSources(Array.isArray(ev.sources) ? (ev.sources as WebSource[]) : []);
-      setSourcesState({ enabled: ev.enabled !== false, configured: ev.configured !== false });
-    } else if (ev.type === 'expert') {
-      const result = ev.result as ExpertResult | undefined;
-      if (result) {
-        setResults((prev) => [...prev.filter((item) => item.subtaskId !== result.subtaskId), result]);
-      }
-    } else if (ev.type === 'error') {
-      setError(typeof ev.error === 'string' ? ev.error : t('errorTitle'));
-      setElapsed(Number(((Date.now() - startedAtRef.current) / 1000).toFixed(1)));
-      setRetryable(true);
+  function commitRun(next: WorkRun) {
+    runRef.current = next;
+    setRun(next);
+    try {
+      window.localStorage.setItem(RUN_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Keep the current session usable when storage is unavailable.
     }
+  }
+
+  function recordCompletedRun(next: WorkRun) {
+    const quality = next.quality;
+    if (!quality) return;
+    const lastQc = quality.qcHistory.at(-1);
+    const snapshot: RunSnapshot = {
+      task: next.task,
+      final: quality.final,
+      score: lastQc?.score ?? null,
+      revisions: quality.revisions,
+      elapsed: next.elapsedMs / 1000,
+      time: new Date().toISOString(),
+      breakdown: lastQc?.breakdown,
+    };
+    const previous = lastRunRef.current;
+    lastRunRef.current = snapshot;
+    setLastRun(snapshot);
+    setPreviousRun(previous);
+    try {
+      window.localStorage.setItem('cz-last-run', JSON.stringify(snapshot));
+      if (previous) window.localStorage.setItem('cz-prev-run', JSON.stringify(previous));
+    } catch {
+      // Comparison remains available this session.
+    }
+    const record: HistoryItem = {
+      task: next.task,
+      final: quality.final,
+      score: lastQc?.score ?? 0,
+      revisions: quality.revisions,
+      elapsed: next.elapsedMs / 1000,
+      time: snapshot.time,
+      finalVerdict: quality.finalVerdict,
+    };
+    setHistory((items) => [record, ...items].slice(0, HISTORY_LIMIT));
   }
 
   /** 上传文件：图片走 OCR，PDF / Word / 文本走本地解析；解析结果进参考资料，可删除。 */
@@ -573,172 +524,186 @@ export default function Home() {
   }
 
   function cancelRun() {
-    cancelRef.current = true;
-    abortRef.current?.abort();
-    setLoading(false);
-    setError('');
-    setCancelled(true);
+    const request = activeRequest.current;
+    const current = runRef.current;
+    if (!current || !request || current.runId !== request.runId || current.status !== 'running') return;
+    activeRequest.current = null;
+    commitRun(stopRun(current, 'cancelled', request.previousElapsed + Date.now() - request.startedAt));
+    setRetryingAgent(null);
+    request.controller.abort();
   }
 
-  async function consumeStream(res: Response) {
-    if (!res.ok || !res.body) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || t('errorTitle'));
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\n');
-      buf = lines.pop() || '';
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        handleEvent(JSON.parse(line));
+  async function startRequest(next: WorkRun, payload: Record<string, unknown>, retryAgent?: AgentName) {
+    if (activeRequest.current && runRef.current?.status === 'running') return;
+    const request = {
+      runId: next.runId,
+      controller: new AbortController(),
+      startedAt: Date.now(),
+      previousElapsed: next.elapsedMs,
+    };
+    activeRequest.current = request;
+    commitRun(next);
+    setSelectedHistory(null);
+    setInputError('');
+    setShareNotice('');
+    setShareLink('');
+    setCopiedFinal(false);
+    setRetryingAgent(retryAgent ?? null);
+
+    const elapsedMs = () => request.previousElapsed + Date.now() - request.startedAt;
+    const currentRun = () => {
+      const current = runRef.current;
+      return activeRequest.current === request && current?.runId === request.runId && current.status === 'running'
+        ? current : null;
+    };
+    const interrupt = (message: string) => {
+      const current = currentRun();
+      if (!current) return;
+      commitRun(stopRun(current, 'interrupted', elapsedMs(), message));
+      console.warn('[run]', { runId: request.runId, status: 'interrupted', lastCompleted: current.lastCompleted, hasDraft: Boolean(current.draft) });
+    };
+
+    try {
+      const response = await fetch('/api/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, runId: next.runId, task: next.task, reference: next.reference, experts: next.experts, lang: next.lang, search: next.search }),
+        signal: request.controller.signal,
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(typeof data.error === 'string' ? data.error : t('errorTitle'));
+      }
+      await readRunEvents(response, (event) => {
+        const current = currentRun();
+        if (!current || event.runId !== request.runId) return;
+        if (event.type === 'error') {
+          interrupt(typeof event.error === 'string' ? event.error : t('errorTitle'));
+          return;
+        }
+        const updated = applyRunEvent(current, event);
+        if (updated === current) return;
+        const timed = { ...updated, elapsedMs: elapsedMs() };
+        commitRun(timed);
+        if (timed.status === 'completed') recordCompletedRun(timed);
+      });
+      interrupt(t('runEndedBeforeDone'));
+    } catch (error) {
+      interrupt(error instanceof Error && error.name !== 'SyntaxError' ? error.message : t('runEndedBeforeDone'));
+    } finally {
+      if (activeRequest.current === request) {
+        activeRequest.current = null;
+        setRetryingAgent(null);
       }
     }
   }
 
-  async function executeTask(taskToRun: string, options?: { reference: string; experts: AgentName[] }) {
+  function executeTask(taskToRun: string) {
+    if (activeRequest.current && runRef.current?.status === 'running') return;
     const cleanTask = taskToRun.trim();
     if (!cleanTask) {
-      setError(t('enterTaskFirst'));
+      setInputError(t('enterTaskFirst'));
       return;
     }
-    const runExperts =
-      options?.experts ??
-      EXPERT_AGENTS.filter((agent) => selectedExperts[agent]);
-    if (runExperts.length === 0) {
-      setError(t('selectExpert'));
+    const experts = EXPERT_AGENTS.filter((agent) => selectedExperts[agent]);
+    if (experts.length === 0) {
+      setInputError(t('selectExpert'));
       return;
     }
-    const attachmentText = attachmentsRef.current.map((item) => item.text).join('\n\n');
-    const runReference = [options?.reference ?? reference, attachmentText]
+    const runReference = [reference, ...attachmentsRef.current.map((item) => item.text)]
       .filter((item) => item.trim().length > 0)
       .join('\n\n')
       .trim();
     if (Array.from(runReference).length > REFERENCE_CHAR_LIMIT) {
-      setError(t('importTooLong'));
+      setInputError(t('importTooLong'));
       return;
     }
-    const recalled = findRelevantHistory(cleanTask, history);
-    const historyRef = recalled ? recalled.final.slice(0, 2000) : '';
-
-    startedAtRef.current = Date.now();
-    activeTaskRef.current = cleanTask;
-    lastRunConfigRef.current = { task: cleanTask, reference: runReference, experts: runExperts };
-    doneHandledRef.current = false;
-    cancelRef.current = false;
-    setCancelled(false);
-    abortRef.current = new AbortController();
-
-    setLoading(true);
-    setError('');
-    setShareNotice('');
-    setShareLink('');
-    setRetryable(false);
-    setPlan('');
-    setSubtasks([]);
-    setResults([]);
-    setQuality(null);
-    setAgentStatus(initialStatus());
-    setElapsed(null);
-    setResultTask(cleanTask);
-    setSelectedHistory(null);
-    setSources([]);
-    setTools([]);
-    setSourcesState({ enabled: searchEnabled, configured: true });
-    setRetryCounts({});
-
-    try {
-      const res = await fetch('/api/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'run',
-          task: cleanTask,
-          reference: runReference,
-          experts: runExperts,
-          historyRef,
-          lang,
-          search: searchEnabled,
-        }),
-        signal: abortRef.current?.signal,
-      });
-      await consumeStream(res);
-    } catch (e) {
-      if (cancelRef.current) {
-        // 用户主动取消：不报错误、不重试，状态停在当前阶段
-        setError('');
-        setRetryable(false);
-      } else {
-        setError(e instanceof Error ? e.message : t('errorTitle'));
-        setElapsed(Number(((Date.now() - startedAtRef.current) / 1000).toFixed(1)));
-        setRetryable(true);
-      }
-    } finally {
-      setLoading(false);
-    }
+    // Fresh source material is authoritative. Recall applies when no material was supplied.
+    const historyRef = runReference ? '' : findRelevantHistory(cleanTask, history)?.final.slice(0, 2000) ?? '';
+    beginRun({ task: cleanTask, reference: runReference, experts, lang, search: searchEnabled, historyRef });
   }
 
-  /** 单专家重试：只把失败的那个专家重跑一遍，成功后继续汇总质检。 */
-  async function retryExpert(agent: AgentName) {
-    if (retryingAgent || (retryCounts[agent] ?? 0) >= 2) return;
-    const failed = results.find((item) => item.agent === agent && item.status === 'failed');
+  function beginRun(config: RunConfig) {
+    if (activeRequest.current && runRef.current?.status === 'running') return;
+    void startRequest(createRun(crypto.randomUUID(), config), { mode: 'run', historyRef: config.historyRef });
+    goToSection(2);
+  }
+
+  function retryRun() {
+    const current = runRef.current;
+    if (!current || current.status === 'running' || current.status === 'completed' || (current.draft && current.draftMatchesResults)) return;
+    const { task, reference, experts, lang, search, historyRef } = current;
+    beginRun({ task, reference, experts, lang, search, historyRef });
+  }
+
+  function resumeQuality() {
+    const current = runRef.current;
+    if (!current?.draft || !current.draftMatchesResults || (current.status !== 'interrupted' && current.status !== 'cancelled')) return;
+    const { results, draft, revised, qcHistory, revisions, usage } = current;
+    const next: WorkRun = { ...current, runId: crypto.randomUUID(), status: 'running', error: '' };
+    void startRequest(next, {
+      mode: 'resume-quality', previousRunId: current.runId,
+      plan: { plan: current.plan, subtasks: current.subtasks },
+      results, draft, revised, qcHistory, revisions, usage,
+    });
+    goToSection(4);
+  }
+
+  /** 单专家重试使用原提交的材料，并重新汇总质检。 */
+  function retryExpert(agent: AgentName) {
+    const current = runRef.current;
+    if (!current || current.status === 'running' || (current.retryCounts[agent] ?? 0) >= 2 ||
+        current.subtasks.some((subtask) => !current.results.some((result) => result.subtaskId === subtask.id))) return;
+    const failed = current.results.find((item) => item.agent === agent && item.status === 'failed');
     if (!failed) return;
-    const subtask =
-      subtasks.find((item) => item.id === failed.subtaskId) ?? {
-        id: failed.subtaskId,
-        agent,
-        goal: failed.goal,
-        deliverable: failed.goal,
-      };
-    setRetryCounts((prev) => ({ ...prev, [agent]: (prev[agent] ?? 0) + 1 }));
-    setRetryingAgent(agent);
-    setLoading(true);
-    setError('');
-    try {
-      const combinedReference = [reference, attachmentsRef.current.map((item) => item.text).join('\n\n')]
-        .filter((item) => item.trim().length > 0)
-        .join('\n\n')
-        .trim();
-      const res = await fetch('/api/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'resume',
-          task: resultTask || task,
-          lang,
-          experts: EXPERT_AGENTS.filter((name) => selectedExperts[name]),
-          retryAgent: agent,
-          retrySubtask: subtask,
-          results,
-          reference: combinedReference,
-        }),
-      });
-      await consumeStream(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t('errorTitle'));
-    } finally {
-      setLoading(false);
-      setRetryingAgent(null);
-    }
+    const subtask = current.subtasks.find((item) => item.id === failed.subtaskId) ?? {
+      id: failed.subtaskId, agent, goal: failed.goal, deliverable: failed.goal,
+    };
+    const next: WorkRun = {
+      ...current, runId: crypto.randomUUID(), status: 'running', error: '',
+      retryCounts: { ...current.retryCounts, [agent]: (current.retryCounts[agent] ?? 0) + 1 },
+      agentStatus: {
+        ...current.agentStatus,
+        summarizer: { status: 'waiting', detail: '' },
+        qc: { status: 'waiting', detail: '' },
+        reviser: { status: 'waiting', detail: '' },
+      },
+      quality: null,
+    };
+    void startRequest(next, {
+      mode: 'resume', previousRunId: current.runId,
+      plan: { plan: current.plan, subtasks: current.subtasks },
+      retryAgent: agent, retrySubtask: subtask, results: current.results, usage: current.usage,
+    }, agent);
   }
 
   function useTemplate(template: TaskTemplate) {
+    if (loading) return;
     const nextTask = template.task[lang];
     setTask(nextTask);
     setSelectedHistory(null);
-    const experts = EXPERT_AGENTS.filter((agent) => selectedExperts[agent]);
-    void executeTask(nextTask, { reference, experts });
+    executeTask(nextTask);
+  }
+
+  function loadCampus() {
+    if (loading || parsingCount) return;
+    setTask(CAMPUS_CASE.task[lang]);
+    setReference(CAMPUS_CASE.reference[lang]);
+    setAttachments([]);
+    attachmentsRef.current = [];
+    setImportNotice(t('campusCaseLoaded'));
+    setInputError('');
+    document.querySelector<HTMLTextAreaElement>('#intro textarea')?.focus({ preventScroll: true });
+    document.getElementById('task-workspace')?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      block: 'start',
+    });
   }
 
   function selectHistory(item: HistoryItem) {
     setSelectedHistory(item);
     setTask(item.task);
-    setError('');
+    setInputError('');
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     window.setTimeout(() => {
       document.getElementById('result')?.scrollIntoView({
@@ -760,7 +725,7 @@ export default function Home() {
   }
 
   async function handleCopyFinal() {
-    const text = selectedHistory ? selectedHistory.final : quality?.final ?? '';
+    const text = shownFinal;
     if (!text) return;
     if (await copyText(text)) {
       setCopiedFinal(true);
@@ -771,14 +736,14 @@ export default function Home() {
 
   function handleExport() {
     if (!pluginState['markdown-export']) return;
-    if (!selectedHistory && !quality) return;
+    if (!shownFinal) return;
     const exportTask = selectedHistory ? selectedHistory.task : resultTask;
-    const exportFinal = selectedHistory ? selectedHistory.final : quality?.final ?? '';
+    const exportFinal = shownFinal;
     const exportElapsed = selectedHistory ? selectedHistory.elapsed : elapsed ?? 0;
-    const exportRevisions = selectedHistory ? selectedHistory.revisions : quality?.revisions ?? 0;
+    const exportRevisions = selectedHistory ? selectedHistory.revisions : run?.revisions ?? 0;
     const qcLines = selectedHistory
-      ? [`- ${t('metricScore')}: ${selectedHistory.score} / 100 (${selectedHistory.score >= 80 ? t('pass') : t('fail')})`]
-      : (quality?.qcHistory ?? []).map(
+      ? [`- ${t('metricScore')}: ${selectedHistory.score} / 100 (${(selectedHistory.finalVerdict ? selectedHistory.finalVerdict === 'pass' : selectedHistory.score >= 80) ? t('pass') : t('fail')})`]
+      : (run?.qcHistory ?? []).map(
           (q, i) =>
             `- ${t('qcRound')} ${i + 1} ${t('qcRoundSuffix')}：${q.score} ${t('scoreSuffix')}，${q.verdict === 'pass' ? t('pass') : t('fail')}`,
         );
@@ -789,6 +754,7 @@ export default function Home() {
       exportTask,
       '',
       `## ${t('resultTitle')}`,
+      ...(resultStatus ? [t(resultStatus === 'manual-review' ? 'resultManualReview' : 'resultDraftPending'), ''] : []),
       exportFinal,
       '',
       `## ${t('qcHistory')}`,
@@ -815,22 +781,48 @@ export default function Home() {
     URL.revokeObjectURL(url);
   }
 
+  const plan = run?.plan ?? '';
+  const subtasks = run?.subtasks ?? [];
+  const results = run?.results ?? [];
+  const quality = run?.quality;
+  const agentStatus = run?.agentStatus ?? initialAgentStatus();
+  const tools = run?.tools ?? [];
+  const sources = run?.sources ?? [];
+  const sourcesState = run?.sourcesState ?? { enabled: searchEnabled, configured: true };
+  const elapsed = run ? Math.round(run.elapsedMs / 100) / 10 : null;
+  const resultTask = run?.task ?? '';
+  const stopped = run?.status === 'interrupted' || run?.status === 'cancelled';
+  const statusKey = run ? {
+    running: 'runRunning', completed: 'runCompleted', interrupted: 'runInterrupted', cancelled: 'runCancelled',
+  }[run.status] : null;
+  const runStatusLabel = statusKey ? t(statusKey) : undefined;
+  const lastCompletedLabel = stopped && run
+    ? run.lastCompleted ? t('lastCompleted').replace('{step}', agentLabel(run.lastCompleted)) : t('runStoppedStep')
+    : undefined;
+  const canResumeQuality = Boolean(stopped && run?.draft && run.draftMatchesResults);
+  const canRetryRun = Boolean(stopped && (!run?.draft || !run.draftMatchesResults));
+  const canRetryExpert = Boolean(run && !loading && run.subtasks.every((subtask) =>
+    run.results.some((result) => result.subtaskId === subtask.id)));
   const activeAgentCount = AGENT_IDS.filter((id) => agentStatus[id].status !== 'inactive').length;
   const doneAgentCount = AGENT_IDS.filter((id) => agentStatus[id].status === 'done').length;
   const overallPercent = activeAgentCount > 0 ? Math.round((doneAgentCount / activeAgentCount) * 100) : 0;
-  const lastQc = quality && quality.qcHistory.length > 0 ? quality.qcHistory[quality.qcHistory.length - 1] : null;
+  const lastQc = run && run.draftMatchesResults && run.qcHistory.length > run.revisions ? run.qcHistory.at(-1) : undefined;
   const researchWriterChars = results
     .filter((r) => r.status === 'done' && (r.agent === 'research' || r.agent === 'writer'))
     .reduce((sum, r) => sum + countCharacters(r.output), 0);
 
-  const shownFinal = selectedHistory ? selectedHistory.final : quality?.final ?? '';
+  const shownFinal = selectedHistory ? selectedHistory.final : quality?.final || run?.revised || run?.draft || '';
   const shownScore = selectedHistory ? selectedHistory.score : lastQc?.score ?? null;
-  const shownScorePass = selectedHistory ? selectedHistory.score >= 80 : lastQc?.verdict === 'pass';
+  const shownScorePass = selectedHistory ? (selectedHistory.finalVerdict ? selectedHistory.finalVerdict === 'pass' : selectedHistory.score >= 80) : lastQc?.verdict === 'pass';
   const shownElapsed = selectedHistory ? selectedHistory.elapsed : elapsed;
   const shownFinalChars = shownFinal ? countCharacters(shownFinal) : 0;
-  const shownRevisions = selectedHistory ? selectedHistory.revisions : quality?.revisions ?? 0;
-  const finalFailed = !selectedHistory && quality?.finalVerdict === 'fail';
-  const hasResult = Boolean(selectedHistory || quality);
+  const shownRevisions = selectedHistory ? selectedHistory.revisions : run?.revisions ?? 0;
+  const finalFailed = (selectedHistory ? selectedHistory.finalVerdict : quality?.finalVerdict) === 'fail';
+  const resultStatus = finalFailed ? 'manual-review' : !selectedHistory && !quality && shownFinal ? 'pending-qa' : undefined;
+  const hasResult = Boolean(shownFinal);
+  const attentionPage = selectedHistory ? undefined
+    : (run?.status === 'completed' || stopped) && shownFinal ? 5
+      : loading && run?.qcHistory.at(-1)?.checks?.some((check) => check.status !== 'pass') ? 4 : undefined;
 
   const pageLabels = [
     t('pageLabel1'),
@@ -844,10 +836,10 @@ export default function Home() {
 
   const pages = [
     <div key="page-1" className={pageBody}>
-      <div data-stagger>
-        <Hero t={t} />
+      <div className="launch-hero-frame">
+        <Hero t={t} onLoadCampus={loadCampus} campusDisabled={loading || parsingCount > 0} />
       </div>
-      <div data-stagger>
+      <div data-stagger id="task-workspace" className="scroll-mt-20">
         <TaskPanel
         t={t}
         lang={lang}
@@ -855,10 +847,7 @@ export default function Home() {
         templates={TASK_TEMPLATES}
         templatesEnabled={pluginState['task-templates']}
         task={task}
-        onTaskChange={(value) => {
-          setTask(value);
-          setCancelled(false);
-        }}
+        onTaskChange={(value) => { setTask(value); setInputError(''); }}
         reference={reference}
         onReferenceChange={(value) => {
           setReference(value);
@@ -880,15 +869,13 @@ export default function Home() {
         loading={loading}
         onSubmit={() => void executeTask(task)}
         onCancel={cancelRun}
-        cancelled={cancelled}
-        error={error}
-        retryable={retryable}
-        onRetry={() =>
-          void executeTask(lastRunConfigRef.current.task, {
-            reference: lastRunConfigRef.current.reference,
-            experts: lastRunConfigRef.current.experts,
-          })
-        }
+        cancelled={run?.status === 'cancelled'}
+        error={inputError || run?.error || ''}
+        retryable={canRetryRun}
+        onRetry={retryRun}
+        runStatusLabel={runStatusLabel}
+        lastCompletedLabel={lastCompletedLabel}
+        onResumeQuality={canResumeQuality ? resumeQuality : undefined}
         onUseTemplate={useTemplate}
         agentLabel={agentLabel}
         />
@@ -900,9 +887,9 @@ export default function Home() {
 
     <div key="page-2" className={pageBody}>
       <div data-stagger>
-        <PageHead title={t('pageTitle2')} hint={t('pageHint2')} />
+        <PageHead title={t('pageTitle2')} hint={t('pageHint2')} status={runStatusLabel} />
       </div>
-      <div data-stagger>
+      <div className="launch-reading-panel">
         <Flow
         t={t}
         agentLabel={agentLabel}
@@ -918,9 +905,9 @@ export default function Home() {
 
     <div key="page-3" className={pageBody}>
       <div data-stagger>
-        <PageHead title={t('pageTitle3')} hint={t('pageHint3')} />
+        <PageHead title={t('pageTitle3')} hint={t('pageHint3')} status={runStatusLabel} />
       </div>
-      <div data-stagger>
+      <div className="launch-star-panel">
         <AgentDag t={t} agentLabel={agentLabel} statusLabel={statusLabel} agentStatus={agentStatus} />
       </div>
       <div data-stagger>
@@ -932,8 +919,8 @@ export default function Home() {
         doneCount={doneAgentCount}
         activeCount={activeAgentCount}
         overallPercent={overallPercent}
-        onRetryExpert={(agent) => void retryExpert(agent)}
-        retryCounts={retryCounts}
+        onRetryExpert={canRetryExpert ? retryExpert : undefined}
+        retryCounts={run?.retryCounts}
           retryingAgent={retryingAgent}
         />
       </div>
@@ -941,9 +928,9 @@ export default function Home() {
 
     <div key="page-4" className={pageBody}>
       <div data-stagger>
-        <PageHead title={t('pageTitle4')} hint={t('pageHint4')} />
+        <PageHead title={t('pageTitle4')} hint={t('pageHint4')} status={selectedHistory ? undefined : runStatusLabel} />
       </div>
-      <div data-stagger>
+      <div className="launch-reading-panel">
         <QualityPanel
         t={t}
         hasResult={hasResult}
@@ -951,20 +938,25 @@ export default function Home() {
         isHistoryView={Boolean(selectedHistory)}
         score={shownScore}
         scorePass={shownScorePass}
-        qcHistory={selectedHistory ? [] : (quality?.qcHistory ?? [])}
+        qcHistory={selectedHistory ? [] : (run?.qcHistory ?? [])}
         revisions={shownRevisions}
         finalFailed={finalFailed}
-        draft={quality?.draft ?? ''}
-        revised={quality?.revised ?? ''}
+        draft={selectedHistory ? '' : run?.draft ?? ''}
+        revised={selectedHistory ? '' : run?.revised ?? ''}
         />
       </div>
     </div>,
 
     <div key="page-5" className={pageBody}>
       <div data-stagger>
-        <PageHead title={t('pageTitle5')} hint={t('pageHint5')} />
+        <PageHead title={t('pageTitle5')} hint={t('pageHint5')} status={selectedHistory ? undefined : runStatusLabel} />
       </div>
-      <div data-stagger className="min-h-0 flex-1">
+      <div className="launch-reading-panel min-h-0 flex-1">
+        {selectedHistory && run && (
+          <button type="button" className="btn-ghost mb-3" onClick={() => setSelectedHistory(null)}>
+            {lang === 'zh' ? '返回当前运行' : 'Back to current run'}
+          </button>
+        )}
         <Results
         t={t}
         hasResult={hasResult}
@@ -985,6 +977,10 @@ export default function Home() {
         onStart={() => goToSection(1)}
         compareOpen={compareOpen}
         onToggleCompare={() => setCompareOpen((value) => !value)}
+        resultStatus={resultStatus}
+        interruptionLabel={!selectedHistory && stopped ? [runStatusLabel, lastCompletedLabel].filter(Boolean).join(' · ') : undefined}
+        onRetryRun={!selectedHistory && canRetryRun ? retryRun : undefined}
+        onResumeQuality={!selectedHistory && canResumeQuality ? resumeQuality : undefined}
       />
 
       {compareOpen && <RunCompare t={t} previous={previousRun} current={lastRun} />}
@@ -1008,7 +1004,7 @@ export default function Home() {
           sourcesState={sourcesState}
         />
       </div>
-      <div data-stagger className="mt-6 min-h-0 flex-1 overflow-y-auto">
+      <div className="launch-reading-panel mt-6 min-h-0 flex-1">
         <HistoryTimeline
           t={t}
           lang={lang}
@@ -1018,7 +1014,7 @@ export default function Home() {
           onClear={clearHistory}
         />
 
-        <div className={hasResult ? undefined : 'hidden'}>
+        <div>
         <PluginCenter
           t={t}
           lang={lang}
@@ -1047,22 +1043,19 @@ export default function Home() {
         langLabel={t('langToggle')}
         onToggleLang={toggleLang}
         page={page}
+        attentionPage={attentionPage}
         onNavigate={goToSection}
         labels={pageLabels}
       />
-      <main id="main" className="relative z-10">
+      <main id="main" className="launch-site relative z-10">
         {pages.map((node, index) => (
           <section
             key={index}
             id={SECTION_IDS[index]}
             aria-label={pageLabels[index]}
-            className={`relative w-full px-6 py-14 lg:px-8 lg:py-16 ${index === 0 ? 'pt-24' : 'border-t border-white/[0.06]'}`}
+            className={`launch-section relative w-full ${index === 0 ? 'launch-intro' : ''}`}
           >
-            <div className="mx-auto w-full max-w-6xl">
-              <BlurFade>
-                <Grow>{node}</Grow>
-              </BlurFade>
-            </div>
+            <div className="mx-auto w-full max-w-6xl">{node}</div>
           </section>
         ))}
       </main>
@@ -1070,38 +1063,14 @@ export default function Home() {
   );
 }
 
-/** 内容高度平滑生长：空闲时紧凑，流式内容进来时高度跟着长，不跳变。 */
-function Grow({ children }: { children: React.ReactNode }) {
-  const inner = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState<number | undefined>(undefined);
-
-  useEffect(() => {
-    const el = inner.current;
-    if (!el) return;
-    const update = () => setHeight(el.offsetHeight);
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
+function PageHead({ title, hint, status }: { title: string; hint: string; status?: string }) {
   return (
-    <div
-      style={{ height, transition: 'height 520ms cubic-bezier(0.22, 1, 0.36, 1)' }}
-      className="overflow-hidden"
-    >
-      <div ref={inner}>{children}</div>
-    </div>
-  );
-}
-
-function PageHead({ title, hint }: { title: string; hint: string }) {
-  return (
-    <div className="mb-5 border-b border-line pb-3">
-      <h2 className="heading-5 text-ink">
-        <AnimatedGradientText>{title}</AnimatedGradientText>
-      </h2>
-      <p className="caption-5 mt-1 text-pretty text-ink-3">{hint}</p>
-    </div>
+    <BlurFade className="launch-chapter-head" y={8} blur={1}>
+      <div className="flex flex-wrap items-center gap-3 sm:gap-5">
+        <h2 className="text-ink"><AnimatedGradientText>{title}</AnimatedGradientText></h2>
+        {status && <p className="launch-run-status">{status}</p>}
+      </div>
+      <p className="mt-2 max-w-2xl text-pretty text-ink-2">{hint}</p>
+    </BlurFade>
   );
 }

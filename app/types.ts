@@ -1,4 +1,5 @@
 import type { AgentName } from './copy';
+import type { HardRequirementCheck } from '../lib/requirements';
 
 export interface Subtask {
   id: string;
@@ -28,6 +29,7 @@ export interface QcResult {
   verdict: 'pass' | 'fail';
   feedback: string;
   breakdown?: QcBreakdown;
+  checks?: HardRequirementCheck[];
 }
 
 export interface QualityOutcome {
@@ -48,6 +50,7 @@ export interface HistoryItem {
   revisions: number;
   elapsed: number;
   time: string;
+  finalVerdict?: QualityOutcome['finalVerdict'];
 }
 
 export interface Attachment {

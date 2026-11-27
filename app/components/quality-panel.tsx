@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowsLeftRight } from '@phosphor-icons/react';
 import type { QcResult } from '../types';
 import { buildDiff, diffStats } from '../../lib/diff';
+import type { HardRequirementCheck } from '../../lib/requirements';
 import { formatNumber } from '../format';
 import { Glyph, Reveal } from './ui';
 import { NumberTicker } from './magicui/number-ticker';
@@ -43,6 +44,70 @@ function Rubric({ t, latest, grown }: { t: (key: string) => string; latest: QcRe
   );
 }
 
+const CHECK_TONE = {
+  pass: 'text-ok',
+  fail: 'text-danger',
+  review: 'text-warn',
+};
+
+function RequirementChecks({ checks, t }: {
+  checks: HardRequirementCheck[];
+  t: (key: string) => string;
+}) {
+  const prioritized = [...checks].sort((a, b) => Number(a.status === 'pass') - Number(b.status === 'pass'));
+
+  return (
+    <section className="mt-6" aria-labelledby="requirement-checks">
+      <h3 id="requirement-checks" className="title-4 text-ink">{t('qcRequirements')}</h3>
+      {prioritized.length === 0 && <p className="caption-5 mt-2 text-ink-3">{t('qcRequirementsEmpty')}</p>}
+      <ul className="mt-3 space-y-2">
+        {prioritized.map((check) => (
+          <li
+            key={check.id}
+            className={`rounded-xl border bg-surface p-4 ${check.status === 'pass' ? 'border-line' : 'border-warn/50 bg-warn/5'}`}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <p className="title-4 text-ink">{check.label}</p>
+              <p className={`caption-2 ${CHECK_TONE[check.status]}`}>
+                {t(check.status === 'review' ? 'qcRequirementReview' : check.status)}
+              </p>
+            </div>
+            {check.status !== 'pass' && <p className="body-6 mt-2 text-ink">{check.feedback}</p>}
+            <dl className="caption-5 mt-3 space-y-2 text-ink-2">
+              <div className="grid gap-0.5 sm:grid-cols-[7rem_minmax(0,1fr)]">
+                <dt className="text-ink-3">{t('qcRequirementExpected')}</dt>
+                <dd className="wrap-break-word whitespace-pre-line">{check.expected}</dd>
+              </div>
+              <div className="grid gap-0.5 sm:grid-cols-[7rem_minmax(0,1fr)]">
+                <dt className="text-ink-3">{t('qcRequirementActual')}</dt>
+                <dd className="wrap-break-word whitespace-pre-line">{check.actual}</dd>
+              </div>
+              <div className="grid gap-0.5 sm:grid-cols-[7rem_minmax(0,1fr)]">
+                <dt className="text-ink-3">{t('qcRequirementEvidence')}</dt>
+                <dd className="wrap-break-word whitespace-pre-line">{check.evidence}</dd>
+              </div>
+            </dl>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function correctedRequirements(history: QcResult[]) {
+  const latest = history[history.length - 1];
+  const previous = new Map<string, HardRequirementCheck>();
+  for (const round of history.slice(0, -1)) {
+    for (const check of round.checks ?? []) {
+      if (check.status !== 'pass') previous.set(check.id, check);
+    }
+  }
+  return (latest?.checks ?? []).flatMap((check) => {
+    const before = previous.get(check.id);
+    return check.status === 'pass' && before ? [{ before, after: check }] : [];
+  });
+}
+
 export default function QualityPanel({
   t,
   hasResult,
@@ -69,12 +134,17 @@ export default function QualityPanel({
   revised: string;
 }) {
   const [grown, setGrown] = useState(false);
-  const [showDiff, setShowDiff] = useState(false);
+  const [diffOverride, setDiffOverride] = useState<boolean | null>(null);
   const hasDiff = Boolean(draft && revised && draft !== revised);
   const latest = qcHistory.length > 0 ? qcHistory[qcHistory.length - 1] : undefined;
+  const corrections = useMemo(() => correctedRequirements(qcHistory), [qcHistory]);
+  const showDiff = hasDiff && (diffOverride ?? corrections.length > 0);
+  const hardRequirementsBlocked = latest?.checks?.some((check) => check.status !== 'pass');
+  const verdictLabel = t(hardRequirementsBlocked ? 'qcRequirementsBlocked' : scorePass ? 'pass' : 'fail');
+  const hasQuality = Boolean(latest || (isHistoryView && hasResult));
 
   useEffect(() => {
-    if (!hasResult) return;
+    if (!hasQuality) return;
     let second = 0;
     const first = requestAnimationFrame(() => {
       setGrown(false);
@@ -84,7 +154,7 @@ export default function QualityPanel({
       cancelAnimationFrame(first);
       cancelAnimationFrame(second);
     };
-  }, [hasResult, score, isHistoryView]);
+  }, [hasQuality, score, isHistoryView]);
 
   const diffParts = useMemo(
     () => (hasDiff && showDiff ? buildDiff(draft, revised) : []),
@@ -92,9 +162,10 @@ export default function QualityPanel({
   );
   const diffStat = useMemo(() => diffStats(diffParts), [diffParts]);
 
-  if (loading && !hasResult) {
+  if (loading && !hasQuality) {
     return (
       <div className="mt-8 space-y-4" aria-busy="true">
+        {hasResult && <p className="caption-2 text-ink-3">{t('qcPending')}</p>}
         <div className="h-10 w-40 rounded bg-raised" />
         {[0, 1, 2, 3].map((index) => (
           <div key={index} className="h-2 w-full rounded bg-raised" />
@@ -103,7 +174,7 @@ export default function QualityPanel({
     );
   }
 
-  if (!hasResult) {
+  if (!hasQuality) {
     return <p className="body-6 mt-6 max-w-[560px] text-pretty text-ink-3">{t('qualityEmpty')}</p>;
   }
 
@@ -112,13 +183,13 @@ export default function QualityPanel({
       <div className="lg:col-span-5">
         <Reveal>
           <p className="caption-5 text-ink-3">{t('metricScore')}</p>
-          <p className="mt-1 flex items-baseline gap-2">
+          <p className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="heading-2 font-mono text-ink tabular-nums">
               {score === null ? '—' : <NumberTicker value={score} />}
             </span>
-            <span className="caption-5 text-ink-3">/ 100</span>
+            <span className="caption-5 text-ink-3">{t('scoreSuffix')} ·</span>
             <span className={`caption-2 ${scorePass ? 'text-ok' : 'text-danger'}`}>
-              {scorePass ? t('pass') : t('fail')}
+              {verdictLabel}
             </span>
           </p>
           <div className="mt-3 h-0.5 w-full overflow-hidden rounded-full bg-line-2">
@@ -129,7 +200,9 @@ export default function QualityPanel({
               style={{ transform: `scaleX(${grown ? Math.max(0, Math.min(100, score ?? 0)) / 100 : 0})` }}
             />
           </div>
+          {loading && !isHistoryView && <p className="caption-5 mt-2 text-ink-3">{t('qcInProgress')}</p>}
 
+          {!isHistoryView && latest?.checks && <RequirementChecks checks={latest.checks} t={t} />}
           {!isHistoryView && <Rubric t={t} latest={latest} grown={grown} />}
 
           <p className="caption-5 mt-6 text-ink-3">
@@ -140,7 +213,7 @@ export default function QualityPanel({
           {hasDiff && (
             <button
               type="button"
-              onClick={() => setShowDiff((value) => !value)}
+              onClick={() => setDiffOverride(!showDiff)}
               aria-expanded={showDiff}
               className="caption-4 mt-4 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-ink-3 transition-colors duration-300 ease-out-soft hover:bg-raised hover:text-ink"
             >
@@ -149,9 +222,32 @@ export default function QualityPanel({
             </button>
           )}
         </Reveal>
+
       </div>
 
       <div className="lg:col-span-6 lg:col-start-7">
+        {!isHistoryView && corrections.length > 0 && (
+          <section className="mb-6 rounded-xl border border-accent/40 bg-accent/5 p-4" aria-labelledby="corrected-requirements">
+            <h3 id="corrected-requirements" className="title-4 text-ink">{t('qcCorrectionTitle')}</h3>
+            <ul className="mt-3 space-y-3">
+              {corrections.map(({ before, after }) => (
+                <li key={after.id} className="border-t border-line pt-3">
+                  <p className="caption-2 text-ink">{after.label}</p>
+                  <dl className="caption-5 mt-2 grid gap-2 sm:grid-cols-2">
+                    <div className="rounded-md bg-danger/10 p-2">
+                      <dt className="text-danger">{t('qcCorrectionBefore')}</dt>
+                      <dd className="wrap-break-word whitespace-pre-line text-ink-2">{before.actual}</dd>
+                    </div>
+                    <div className="rounded-md bg-ok/10 p-2">
+                      <dt className="text-ok">{t('qcCorrectionAfter')}</dt>
+                      <dd className="wrap-break-word whitespace-pre-line text-ink-2">{after.actual}</dd>
+                    </div>
+                  </dl>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {!isHistoryView && qcHistory.length > 0 && (
           <Reveal delay={60}>
             <h3 className="caption-4 text-ink-3">{t('qcHistory')}</h3>
@@ -167,7 +263,9 @@ export default function QualityPanel({
                     </span>
                   </div>
                   <p className={`caption-5 mt-1 ${entry.verdict === 'pass' ? 'text-ok' : 'text-danger'}`}>
-                    {entry.verdict === 'pass' ? t('pass') : t('fail')}
+                    {t(entry.score >= 80 && entry.checks?.some((check) => check.status !== 'pass')
+                      ? 'qcRequirementsBlocked'
+                      : entry.verdict)}
                   </p>
                   <p className="caption-5 mt-1 whitespace-pre-wrap text-pretty text-ink-3">{entry.feedback}</p>
                 </li>

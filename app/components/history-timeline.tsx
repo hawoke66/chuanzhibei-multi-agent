@@ -7,8 +7,7 @@ import type { HistoryItem } from '../types';
 import { formatNumber, formatSeconds } from '../format';
 import { Glyph, Reveal } from './ui';
 
-/* 任务历史：时间线列表，不做卡片。
-   本轮新增：按任务文字搜索 + 按质检分数筛选（全部 / 80+ 通过 / 未通过），全部在本地做。 */
+/* 任务历史在本地按任务文字和质检结果查找。 */
 
 type ScoreFilter = 'all' | 'pass' | 'fail';
 
@@ -36,8 +35,9 @@ export default function HistoryTimeline({
       .map((item, index) => ({ item, index }))
       .filter(({ item }) => {
         if (needle && !item.task.toLowerCase().includes(needle)) return false;
-        if (filter === 'pass' && item.score < 80) return false;
-        if (filter === 'fail' && item.score >= 80) return false;
+        const passed = item.finalVerdict ? item.finalVerdict === 'pass' : item.score >= 80;
+        if (filter === 'pass' && !passed) return false;
+        if (filter === 'fail' && passed) return false;
         return true;
       });
   }, [history, query, filter]);
@@ -125,6 +125,7 @@ export default function HistoryTimeline({
                     {new Date(item.time).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US')}
                     {' · '}
                     {t('metricScore')} {formatNumber(item.score)}
+                    {item.finalVerdict === 'fail' && ` · ${t('resultManualReview')}`}
                     {' · '}
                     {formatSeconds(item.elapsed)} {t('secondsUnit')}
                   </p>

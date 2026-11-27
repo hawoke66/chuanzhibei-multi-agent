@@ -11,6 +11,7 @@ export default function SiteNav({
   langLabel,
   onToggleLang,
   page,
+  attentionPage,
   onNavigate,
   labels,
 }: {
@@ -18,6 +19,7 @@ export default function SiteNav({
   langLabel: string;
   onToggleLang: () => void;
   page: number;
+  attentionPage?: number;
   onNavigate: (next: number) => void;
   labels: string[];
 }) {
@@ -66,16 +68,20 @@ export default function SiteNav({
                   aria-current={page === index + 1 ? 'page' : undefined}
                   className={`caption-2 rounded-full px-2.5 py-1.5 transition-colors duration-300 ease-out-soft ${
                     page === index + 1 ? 'bg-raised text-ink' : 'text-ink-2 hover:bg-raised hover:text-ink'
-                  }`}
+                  } ${attentionPage === index + 1 ? 'ring-1 ring-inset ring-accent/60 text-accent' : ''}`}
                 >
-                  <span className="font-mono text-ink-3 tabular-nums">{index + 1}</span>
-                  <span className="ml-1.5">{label}</span>
+                  {label}
                 </button>
               </li>
             ))}
           </ul>
 
           <div className="flex items-center gap-1">
+            {attentionPage !== undefined && (
+              <button type="button" onClick={() => onNavigate(attentionPage)} className="caption-5 rounded-full border border-accent/45 px-2.5 py-1.5 text-accent md:hidden">
+                {labels[attentionPage - 1]}
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleLang}
@@ -137,7 +143,6 @@ export default function SiteNav({
                 } ${page === index + 1 ? 'text-ink' : 'text-ink-2'}`}
                 style={{ transitionDelay: open ? `${index * 60}ms` : '0ms' }}
               >
-                <span className="caption-5 font-mono text-ink-3 tabular-nums">0{index + 1}</span>
                 <span className="heading-6">{label}</span>
               </button>
             ))}

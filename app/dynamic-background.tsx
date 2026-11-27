@@ -95,6 +95,7 @@ export default function DynamicBackground() {
 
     const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
     let reduced = motionQuery.matches;
+    let editing = false;
 
     // 视差：鼠标分层错开 3 到 5px，滚动时银河层缓慢上移
     const pointer = { tx: 0, ty: 0, x: 0, y: 0 };
@@ -230,9 +231,10 @@ export default function DynamicBackground() {
       // 正常滚动，没有翻页过渡，星空始终按自身节奏闪烁与视差
       const t = reduced ? 0 : now / 1000;
 
-      const motionScale = width < MOBILE_BREAKPOINT ? 0.5 : 1;
-      const targetX = reduced ? 0 : pointer.tx;
-      const targetY = reduced ? 0 : pointer.ty;
+      const mobile = width < MOBILE_BREAKPOINT;
+      const motionScale = mobile ? 0.18 : 1;
+      const targetX = reduced || mobile ? 0 : pointer.tx;
+      const targetY = reduced || mobile ? 0 : pointer.ty;
       pointer.x += (targetX - pointer.x) * 0.07;
       pointer.y += (targetY - pointer.y) * 0.07;
 
@@ -242,7 +244,7 @@ export default function DynamicBackground() {
         const offsetX = reduced ? 0 : pointer.x * 9 * motionScale;
         // 滚动视差必须夹住：银河层只有视口高 + 外扩，位移过大会把照片底部滑出屏幕，
         // 页脚那一段就只剩 canvas 星点，看起来像星空断了。
-        const parallaxScroll = Math.min(scrollOffset * 0.09, 96);
+        const parallaxScroll = Math.min(scrollOffset * 0.055 * motionScale, 42 * motionScale);
         const offsetY = reduced ? 0 : -parallaxScroll + pointer.y * 7 * motionScale + drift;
         galaxy.style.transform = `translate3d(${offsetX.toFixed(2)}px, ${offsetY.toFixed(2)}px, 0) scale(1.09)`;
       }
@@ -361,7 +363,7 @@ export default function DynamicBackground() {
     }
 
     function start() {
-      if (running || reduced) return;
+      if (running || reduced || editing || document.hidden) return;
       running = true;
       nextMeteorAt = performance.now() + rand(METEOR_MIN_MS, METEOR_MAX_MS);
       raf = requestAnimationFrame(frame);
@@ -398,6 +400,17 @@ export default function DynamicBackground() {
       }
     }
 
+    function updateActivity() {
+      editing = Boolean(document.activeElement?.closest('#task') &&
+        document.activeElement?.matches('textarea, input:not([type="file"])'));
+      if (editing || document.hidden) stop();
+      else start();
+    }
+
+    function onFocusOut() {
+      queueMicrotask(updateActivity);
+    }
+
     resize();
     if (reduced) draw(0);
     else start();
@@ -405,6 +418,9 @@ export default function DynamicBackground() {
     window.addEventListener('resize', onResize);
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('scroll', onScroll, { passive: true });
+    document.addEventListener('focusin', updateActivity);
+    document.addEventListener('focusout', onFocusOut);
+    document.addEventListener('visibilitychange', updateActivity);
     scrollOffset = window.scrollY;
     motionQuery.addEventListener('change', onMotionChange);
 
@@ -414,6 +430,9 @@ export default function DynamicBackground() {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('scroll', onScroll);
+      document.removeEventListener('focusin', updateActivity);
+      document.removeEventListener('focusout', onFocusOut);
+      document.removeEventListener('visibilitychange', updateActivity);
       motionQuery.removeEventListener('change', onMotionChange);
     };
   }, []);

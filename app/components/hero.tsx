@@ -1,24 +1,54 @@
 'use client';
 
-import { RiseText } from './ui';
+import { ArrowRight, Coffee, StarFour } from '@phosphor-icons/react';
+import { Glyph, RiseText } from './ui';
+import '../campus.css';
 
-/* 序章的封面：书名、书名下的定位句，以及一句页脚注。
-   协作图挪到了第二章（实时 DAG），这里只留字。 */
-
-export default function Hero({ t }: { t: (key: string) => string }) {
+export default function Hero({
+  t,
+  onLoadCampus,
+  campusDisabled,
+}: {
+  t: (key: string) => string;
+  onLoadCampus?: () => void;
+  campusDisabled?: boolean;
+}) {
   return (
-    <header className="pt-6">
-      <p className="caption-4 flex items-center gap-2 text-ink-3">
-        <span className="h-px w-8 bg-line-2" aria-hidden="true" />
-        {t('heroKicker')}
-      </p>
-      <h1 className="rise-run mt-2 max-w-[680px] text-pretty text-ink heading-5 sm:heading-4 lg:heading-4">
-        <RiseText text={t('heroTitleLine1')} start={60} step={36} />
-        <br />
-        <RiseText text={t('heroTitleLine2')} start={180} step={26} />
-      </h1>
-      <p className="body-6 mt-2 max-w-[620px] text-pretty text-ink-2">{t('heroSub')}</p>
-      <p className="caption-5 mt-3 font-mono text-ink-3">{t('heroCaption')}</p>
+    <header className="launch-hero">
+      <div className="launch-hero-copy">
+        <p className="launch-brand">
+          <Glyph as={StarFour} size={16} className="text-accent" />
+          {t('heroKicker')}
+        </p>
+        <h1 className="launch-hero-headline rise-run" aria-label={`${t('heroTitleLine1')} ${t('heroTitleLine2')}`}>
+          <RiseText text={t('heroTitleLine1')} step={22} className="launch-hero-line" />
+          <RiseText text={t('heroTitleLine2')} start={540} step={44} className="launch-hero-line launch-hero-line-emphasis" />
+        </h1>
+        <p className="launch-hero-use">{t('heroSub')}</p>
+      </div>
+      {onLoadCampus && (
+        <div className="launch-campus-entry">
+          <div className="launch-campus-description">
+            <span className="launch-campus-icon">
+              <Glyph as={Coffee} size={18} />
+            </span>
+            <div>
+              <h2 className="launch-campus-title">{t('campusCaseTitle')}</h2>
+              <p className="launch-campus-detail">{t('campusCaseHint')}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onLoadCampus}
+            disabled={campusDisabled}
+            aria-controls="task"
+            className="btn-primary launch-campus-action"
+          >
+            {t('campusCaseLoad')}
+            <Glyph as={ArrowRight} size={16} />
+          </button>
+        </div>
+      )}
     </header>
   );
 }

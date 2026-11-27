@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 
 /* 最终成果的 Markdown 渲染：代码块自带复制，样式全部走观测舱色板。 */
 
@@ -59,7 +60,11 @@ export default function MarkdownView({
   return (
     <div className="md-view">
       <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
         components={{
+          table: ({ children }) => (
+            <div className="markdown-table-scroll"><table>{children}</table></div>
+          ),
           pre: ({ children }) => <>{children}</>,
           code: ({ className, children }) => {
             const raw = String(children ?? '');

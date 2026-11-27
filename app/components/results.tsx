@@ -102,6 +102,10 @@ export default function Results({
   onStart,
   compareOpen,
   onToggleCompare,
+  resultStatus,
+  interruptionLabel,
+  onResumeQuality,
+  onRetryRun,
 }: {
   t: (key: string) => string;
   hasResult: boolean;
@@ -122,11 +126,22 @@ export default function Results({
   onStart: () => void;
   compareOpen: boolean;
   onToggleCompare: () => void;
+  resultStatus?: 'pending-qa' | 'manual-review';
+  interruptionLabel?: string;
+  onResumeQuality?: () => void;
+  onRetryRun?: () => void;
 }) {
   if (!hasResult && !loading) {
     return (
-      <div className="mt-6">
-        <p className="body-6 max-w-[560px] text-pretty text-ink-3">{t('resultEmptyPage')}</p>
+      <div className="mt-6" aria-live="polite">
+        <p className={`body-6 max-w-[560px] text-pretty ${interruptionLabel ? 'text-warn' : 'text-ink-3'}`}>
+          {interruptionLabel || t('resultEmptyPage')}
+        </p>
+        {onRetryRun && (
+          <button type="button" onClick={onRetryRun} className="btn-primary mr-4 mt-4">
+            {t('retry')}
+          </button>
+        )}
         <button type="button" onClick={onStart} className="caption-4 mt-4 text-ink underline-offset-4 hover:underline">
           {t('resultEmptyCta')} →
         </button>
@@ -164,7 +179,7 @@ export default function Results({
           <div className="flex flex-wrap items-center gap-1" aria-label={t('resultActionsLabel')}>
             <button type="button" onClick={onCopy} className={TEXT_BUTTON}>
               <Glyph as={Copy} size={16} />
-              {copiedFinal ? t('copied') : t('copy')}
+              {copiedFinal ? t('copied') : t('copyResult')}
             </button>
             <button
               type="button"
@@ -186,6 +201,33 @@ export default function Results({
             </button>
           </div>
         </div>
+
+        {(resultStatus || interruptionLabel) && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/30 bg-warn/5 p-3">
+            <div aria-live="polite">
+              {resultStatus && (
+                <p className="caption-2 text-warn">
+                  {t(resultStatus === 'manual-review' ? 'resultManualReview' : 'resultDraftPending')}
+                </p>
+              )}
+              {interruptionLabel && <p className="caption-5 text-ink-2">{interruptionLabel}</p>}
+            </div>
+            {!loading && (onResumeQuality || onRetryRun) && (
+              <div className="flex flex-wrap gap-2">
+                {onResumeQuality && (
+                  <button type="button" onClick={onResumeQuality} className="btn-primary">
+                    {t('resumeQuality')}
+                  </button>
+                )}
+                {onRetryRun && (
+                  <button type="button" onClick={onRetryRun} className="btn-ghost">
+                    {t('retry')}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {(shareNotice || shareLink) && (
           <div className="mt-3 rounded-lg border border-line p-3">
