@@ -1,5 +1,49 @@
 .launch-hero {
+  position: relative;
+  isolation: isolate;
   padding-block: clamp(1.25rem, 6vh, 4.25rem) clamp(1.5rem, 4vh, 2.6rem);
+}
+
+.launch-hero-orbit {
+  position: absolute;
+  z-index: -1;
+  top: 1.5rem;
+  right: 0;
+  width: min(48%, 32rem);
+  height: min(29vw, 20rem);
+  pointer-events: none;
+  perspective: 40rem;
+  contain: paint;
+  mask-image: linear-gradient(90deg, transparent, #000 43%, #000 87%, transparent);
+  opacity: calc(0.7 - 0.43 * var(--intro-progress, 0));
+}
+
+.launch-hero-orbit span {
+  position: absolute;
+  inset: 14% 4% 10%;
+  border: 1px solid rgb(177 160 251 / 28%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgb(120 102 213 / 12%), transparent 65%);
+  transform: translateY(calc(2rem * var(--intro-progress, 0))) rotateX(55deg) rotateZ(-28deg);
+  box-shadow: 0 0 3rem rgb(114 91 211 / 12%);
+}
+
+.launch-hero-orbit span::before,
+.launch-hero-orbit span::after {
+  content: "";
+  position: absolute;
+  inset: 14%;
+  border: 1px solid rgb(177 160 251 / 20%);
+  border-radius: inherit;
+}
+
+.launch-hero-orbit span::after {
+  inset: 30% 19%;
+  transform: rotate(26deg);
+}
+
+body:has(#task:focus-within) .launch-hero-orbit {
+  opacity: 0.2;
 }
 
 .launch-brand {
@@ -56,7 +100,7 @@
   border-radius: 1.05rem;
   background: linear-gradient(110deg, rgb(32 29 51 / 91%), rgb(11 15 29 / 96%));
   box-shadow: 0 18px 52px -32px rgb(153 132 236 / 65%), inset 0 1px rgb(255 255 255 / 7%);
-  animation: campus-entry-appear 380ms var(--ease-out-soft) 1140ms both;
+  animation: campus-entry-appear 340ms var(--ease-out-soft) 410ms both;
 }
 
 .launch-campus-entry:focus-within {
@@ -65,7 +109,7 @@
 }
 
 @keyframes campus-entry-appear {
-  from { opacity: 0; transform: translateY(0.55rem); }
+  from { opacity: 0.86; transform: translateY(0.25rem); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -190,6 +234,10 @@
 }
 
 @media (max-width: 640px) {
+  .launch-hero-orbit {
+    display: none;
+  }
+
   .launch-hero {
     padding-block: 1rem 1.55rem;
   }
@@ -224,6 +272,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .launch-hero-orbit {
+    opacity: 0.46;
+  }
+
+  .launch-hero-orbit span {
+    transform: rotateX(55deg) rotateZ(-28deg);
+  }
+
   .launch-campus-entry,
   .launch-hero-line .rise-word {
     animation: none;

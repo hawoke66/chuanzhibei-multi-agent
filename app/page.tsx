@@ -46,8 +46,6 @@ import QualityPanel from './components/quality-panel';
 import ResultMeta from './components/result-meta';
 import RunCompare from './components/run-compare';
 import Hero from './components/hero';
-import { BlurFade } from './components/magicui/blur-fade';
-import { AnimatedGradientText } from './components/magicui/animated-gradient-text';
 import HistoryTimeline from './components/history-timeline';
 import PluginCenter from './components/plugin-center';
 import Results from './components/results';
@@ -301,19 +299,26 @@ export default function Home() {
 
   // 滚动反推当前章节：以视口 42% 处为基准，最后一节到底时强制算尾声
   useEffect(() => {
+    const sections = SECTION_IDS.map((id) => document.getElementById(id));
     let frame = 0;
     const update = () => {
       frame = 0;
-      const probe = window.innerHeight * 0.42;
-      const intro = document.getElementById(SECTION_IDS[0]);
-      const introProgress = Math.min(1, Math.max(0, window.scrollY / Math.min(window.innerHeight * 0.54, 540)));
-      intro?.style.setProperty('--intro-progress', introProgress.toFixed(3));
+      const viewportHeight = window.innerHeight;
+      const probe = viewportHeight * 0.42;
+      const scrollY = window.scrollY;
+      const tops = sections.map((section) => section?.getBoundingClientRect().top);
+      const atBottom = viewportHeight + scrollY >= document.documentElement.scrollHeight - 4;
+      const introProgress = Math.min(1, Math.max(0, scrollY / Math.min(viewportHeight * 0.54, 540)));
+      sections[0]?.style.setProperty('--intro-progress', introProgress.toFixed(3));
       let current = 1;
-      SECTION_IDS.forEach((id, index) => {
-        const el = document.getElementById(id);
-        if (el && el.getBoundingClientRect().top <= probe) current = index + 1;
+      tops.forEach((top, index) => {
+        if (top === undefined) return;
+        if (top <= probe) current = index + 1;
+        if (index > 0) {
+          const progress = Math.min(1, Math.max(0, (viewportHeight * 0.89 - top) / (viewportHeight * 0.63)));
+          sections[index]?.style.setProperty('--chapter-entry', progress.toFixed(3));
+        }
       });
-      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
       if (atBottom) current = SECTION_IDS.length;
       setPage((prev) => (prev === current ? prev : current));
     };
@@ -1065,12 +1070,12 @@ export default function Home() {
 
 function PageHead({ title, hint, status }: { title: string; hint: string; status?: string }) {
   return (
-    <BlurFade className="launch-chapter-head" y={8} blur={1}>
+    <div className="launch-chapter-head">
       <div className="flex flex-wrap items-center gap-3 sm:gap-5">
-        <h2 className="text-ink"><AnimatedGradientText>{title}</AnimatedGradientText></h2>
+        <h2 className="text-ink">{title}</h2>
         {status && <p className="launch-run-status">{status}</p>}
       </div>
       <p className="mt-2 max-w-2xl text-pretty text-ink-2">{hint}</p>
-    </BlurFade>
+    </div>
   );
 }

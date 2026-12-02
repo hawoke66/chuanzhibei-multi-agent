@@ -15,6 +15,7 @@ export default function Hero({
 }) {
   return (
     <header className="launch-hero">
+      <div className="launch-hero-orbit" aria-hidden="true"><span /></div>
       <div className="launch-hero-copy">
         <p className="launch-brand">
           <Glyph as={StarFour} size={16} className="text-accent" />
@@ -22,7 +23,7 @@ export default function Hero({
         </p>
         <h1 className="launch-hero-headline rise-run" aria-label={`${t('heroTitleLine1')} ${t('heroTitleLine2')}`}>
           <RiseText text={t('heroTitleLine1')} step={22} className="launch-hero-line" />
-          <RiseText text={t('heroTitleLine2')} start={540} step={44} className="launch-hero-line launch-hero-line-emphasis" />
+          <RiseText text={t('heroTitleLine2')} start={270} step={29} className="launch-hero-line launch-hero-line-emphasis" />
         </h1>
         <p className="launch-hero-use">{t('heroSub')}</p>
       </div>

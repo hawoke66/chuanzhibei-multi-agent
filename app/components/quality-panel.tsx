@@ -64,7 +64,8 @@ function RequirementChecks({ checks, t }: {
         {prioritized.map((check) => (
           <li
             key={check.id}
-            className={`rounded-xl border bg-surface p-4 ${check.status === 'pass' ? 'border-line' : 'border-warn/50 bg-warn/5'}`}
+            className={`requirement-check rounded-xl border bg-surface p-4 ${check.status === 'pass' ? 'border-line' : 'border-warn/50 bg-warn/5'}`}
+            data-check-status={check.status}
           >
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
               <p className="title-4 text-ink">{check.label}</p>
@@ -227,7 +228,7 @@ export default function QualityPanel({
 
       <div className="lg:col-span-6 lg:col-start-7">
         {!isHistoryView && corrections.length > 0 && (
-          <section className="mb-6 rounded-xl border border-accent/40 bg-accent/5 p-4" aria-labelledby="corrected-requirements">
+          <section className="quality-corrections mb-6 rounded-xl border border-accent/40 p-4" aria-labelledby="corrected-requirements">
             <h3 id="corrected-requirements" className="title-4 text-ink">{t('qcCorrectionTitle')}</h3>
             <ul className="mt-3 space-y-3">
               {corrections.map(({ before, after }) => (

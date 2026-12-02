@@ -13,7 +13,7 @@
   --line-2: rgb(233 238 255 / 14%);
   --ink: #e9edfa;
   --ink-2: #a7b0c8;
-  --ink-3: #6b7590;
+  --ink-3: #8a96b0;
   --accent: #a99bf5;
   --ok: #8fc9a8;
   --warn: #d3b283;
@@ -321,12 +321,24 @@ body:has(#task:focus-within) .bg-stars {
 }
 
 .launch-hero-frame .launch-hero-copy {
-  transform: translateY(calc(-3rem * var(--intro-progress, 0)));
-  opacity: calc(1 - 0.75 * var(--intro-progress, 0));
+  transform: translateY(calc(-2.25rem * var(--intro-progress, 0)));
+  opacity: calc(1 - 0.43 * var(--intro-progress, 0));
 }
 
 .launch-chapter-head {
   margin-bottom: clamp(1.25rem, 3.5vw, 2.25rem);
+}
+
+.launch-chapter-head::before {
+  content: "";
+  display: block;
+  width: 3.5rem;
+  height: 2px;
+  margin-bottom: 0.7rem;
+  border-radius: 1px;
+  background: linear-gradient(90deg, #b5a5ff, rgb(169 155 245 / 24%));
+  transform: scaleX(calc(0.25 + 0.75 * var(--chapter-entry, 0)));
+  transform-origin: left center;
 }
 
 .launch-chapter-head h2 {
@@ -364,6 +376,116 @@ body:has(#task:focus-within) .bg-stars {
 .launch-star-panel {
   margin-bottom: clamp(1rem, 2.5vw, 1.9rem);
   background-image: radial-gradient(ellipse at 62% 36%, rgb(85 69 134 / 22%), transparent 70%);
+}
+
+.agent-map {
+  isolation: isolate;
+}
+
+.agent-map::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 3% 0;
+  pointer-events: none;
+  background-image: radial-gradient(circle, rgb(168 158 235 / 22%) 0.75px, transparent 1px);
+  background-size: 1rem 1rem;
+  mask-image: radial-gradient(ellipse 54% 50%, #000, transparent 95%);
+}
+
+.agent-link,
+.agent-link-live {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.agent-link {
+  stroke: #424863;
+  stroke-width: 1.5;
+  stroke-dasharray: 3 7;
+  transition: stroke 240ms var(--ease-out-soft);
+}
+
+.agent-link[data-reached="true"] {
+  stroke: #877fba;
+  stroke-width: 2;
+  stroke-dasharray: none;
+}
+
+.agent-link-live {
+  stroke: #dcd2ff;
+  stroke-width: 3;
+  stroke-dasharray: 4 19;
+  animation: agent-link-move 1.8s linear infinite;
+}
+
+@keyframes agent-link-move {
+  to { stroke-dashoffset: -46; }
+}
+
+.agent-marker { color: #8792ab; }
+.agent-marker[data-status="running"] { color: #dfd4ff; }
+.agent-marker[data-status="done"] { color: #b9aaf8; }
+.agent-marker[data-status="inactive"] { color: #535e79; }
+.agent-marker[data-status="failed"] { color: var(--danger); }
+.agent-marker[data-status="interrupted"] { color: var(--warn); }
+
+.agent-node-outline,
+.agent-node-pulse {
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.agent-node-outline { fill: #121628; }
+.agent-node-core { fill: currentColor; }
+.agent-marker[data-status="inactive"] .agent-node-outline { stroke-dasharray: 3 4; }
+.agent-marker[data-status="inactive"] .agent-node-core { fill: none; stroke: currentColor; }
+
+.agent-node-pulse {
+  fill: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: agent-node-pulse 1.8s ease-out infinite;
+}
+
+@keyframes agent-node-pulse {
+  0% { opacity: 0.9; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.38); }
+}
+
+.agent-state-tile {
+  padding: 0.46rem 0.58rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  background: rgb(17 22 38 / 80%);
+}
+
+.agent-state-tile[data-status="running"] { border-color: rgb(169 155 245 / 45%); }
+.agent-status-label { color: var(--ink-3); }
+[data-node][data-status="running"] .agent-status-label { color: #d9ccff; }
+[data-node][data-status="done"] .agent-status-label { color: var(--ok); }
+[data-node][data-status="failed"] .agent-status-label { color: var(--danger); }
+[data-node][data-status="interrupted"] .agent-status-label { color: var(--warn); }
+
+.requirement-check,
+.result-recovery {
+  border-inline-start: 3px solid var(--line-2);
+}
+
+.requirement-check[data-check-status="fail"] { border-inline-start-color: var(--danger); }
+.requirement-check[data-check-status="review"],
+.result-recovery { border-inline-start-color: var(--warn); }
+.requirement-check[data-check-status="pass"] { border-inline-start-color: var(--ok); }
+
+.quality-corrections {
+  background: linear-gradient(135deg, #1b1830, #111626 55%);
+}
+
+@media (max-width: 639px) {
+  .agent-link-live,
+  .agent-node-pulse {
+    animation: none;
+  }
 }
 
 .launch-reading-panel .md-view {
@@ -411,6 +533,15 @@ body:has(#task:focus-within) .bg-stars {
     opacity: 1 !important;
     transform: none !important;
     filter: none !important;
+  }
+
+  .launch-chapter-head::before { transform: none; }
+
+  .agent-link,
+  .agent-link-live,
+  .agent-node-pulse {
+    animation: none;
+    transition: none;
   }
 }
 
@@ -765,37 +896,18 @@ body:has(#task:focus-within) .bg-stars {
   }
 }
 
-@keyframes beamFlow {
-  to {
-    stroke-dashoffset: -180;
-  }
-}
-
-.beam-flow {
-  stroke-dasharray: 7 11;
-  animation: beamFlow 5.5s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .beam-flow {
-    animation: none;
-    stroke-dasharray: none;
-  }
-}
-
-/* 专家卡：状态一变，卡片 3D 翻到新状态 */
+/* 让更新后的卡片保持正面可读。 */
 .agent-card-flip {
-  transform-style: preserve-3d;
-  animation: cardFlipIn 520ms var(--ease-out-soft) both;
+  animation: agent-card-update 250ms var(--ease-out-soft) both;
 }
 
-@keyframes cardFlipIn {
+@keyframes agent-card-update {
   from {
-    transform: rotateY(-102deg);
-    opacity: 0.25;
+    transform: translateY(3px);
+    opacity: 0.85;
   }
   to {
-    transform: rotateY(0deg);
+    transform: translateY(0);
     opacity: 1;
   }
 }
@@ -838,31 +950,5 @@ body:has(#task:focus-within) .bg-stars {
   .book-out-next,
   .book-out-prev {
     opacity: 0;
-  }
-}
-
-/* 北斗节点：每颗星独立速率的轻微闪烁 */
-@keyframes nodeTwinkle {
-  0%,
-  100% {
-    opacity: 0.82;
-    transform: scale(0.96);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.05);
-  }
-}
-
-.star-node {
-  animation-name: nodeTwinkle;
-  animation-timing-function: ease-in-out;
-  animation-iteration-count: infinite;
-  will-change: opacity, transform;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .star-node {
-    animation: none;
   }
 }

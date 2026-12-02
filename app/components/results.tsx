@@ -203,7 +203,7 @@ export default function Results({
         </div>
 
         {(resultStatus || interruptionLabel) && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/30 bg-warn/5 p-3">
+          <div className="result-recovery mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/30 bg-warn/5 p-3">
             <div aria-live="polite">
               {resultStatus && (
                 <p className="caption-2 text-warn">
