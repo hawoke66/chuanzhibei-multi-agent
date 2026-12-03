@@ -23,6 +23,17 @@ test('an early EOF retains the draft and distinguishes an interruption from comp
   assert.equal(restoreRun(JSON.stringify(current))?.reference, 'Saturday');
 });
 
+test('a heartbeat-only EOF has no terminal event and restores as interrupted with original retry inputs', async () => {
+  let current = makeRun();
+  const response = new Response(JSON.stringify({runId:'run-a',type:'heartbeat'}) + '\n');
+  await readRunEvents(response, event => { current = applyRunEvent(current,event); });
+  current = stopRun(current,'interrupted',12000,'Connection ended');
+  assert.equal(current.status,'interrupted');
+  assert.equal(current.draft,'');
+  assert.deepEqual(current.experts,['writer']);
+  assert.equal(restoreRun(JSON.stringify(current)).reference,'Saturday');
+});
+
 test('a refresh stops running stages and keeps the last completed step and QA state', () => {
   let current = applyRunEvent(makeRun(), { runId: 'run-a', type: 'stage', agent: 'summarizer', status: 'done' });
   current = applyRunEvent(current, { runId: 'run-a', type: 'stage', agent: 'qc', status: 'running' });

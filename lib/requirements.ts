@@ -419,12 +419,15 @@ function listCount(lines: Line[], type: typeof countTypes[number], draft: string
       const section = sourceLines.slice(heading.index + 1, next?.index).join('\n');
       return [...section.matchAll(/^ {0,3}(\x60{3,}|~{3,})[^\n]*\n([\s\S]*?)^ {0,3}\1[ \t]*$/gm)].map((match) => match[2]);
     });
-    const source = sections.length ? scoped.join('\n') : normalized;
-    const functions = source.matchAll(/^\s*(?:(?:export\s+)?(?:async\s+)?function|(?:async\s+)?def|func|fn)\s+([A-Za-z_$][\w$]*)\s*\(|^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>/gm);
+    // Some drafts describe core functions first and define them later by filename.
+    // Fall back to actual code definitions, never to the overview's claimed count.
+    const scopedSource = scoped.join('\n');
+    const source = scopedSource.trim() ? scopedSource : normalized;
+    const functions = source.matchAll(/^\s*(?:(?:export\s+)?(?:async\s+)?function|(?:async\s+)?def|func|fn)\s+([$_\p{ID_Start}][$_\p{ID_Continue}]*)\s*\(|^\s*(?:export\s+)?(?:const|let)\s+([$_\p{ID_Start}][$_\p{ID_Continue}]*)\s*=\s*(?:async\s+)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>/gmu);
     const names = [...new Set([...functions].map((match) => match[1] ?? match[2]))];
     if (names.length || sections.length) {
       const helpers = new Set(coreFunctions ? lines.flatMap(({ index }) =>
-        [...sourceLines[index].matchAll(/(?:辅助函数|工具函数|私有函数|入口函数|helper (?:function|method)|entrypoint function)\s*[:：]?\s*\x60?([A-Za-z_$][\w$]*)\b/gi)]
+        [...sourceLines[index].matchAll(/(?:辅助函数|工具函数|私有函数|入口函数|helper (?:function|method)|entrypoint function)\s*[:：]?\s*\x60?([$_\p{ID_Start}][$_\p{ID_Continue}]*)(?![$_\p{ID_Continue}])/giu)]
           .map((match) => match[1]),
       ) : []);
       const delivered = coreFunctions ? names.filter((name) =>

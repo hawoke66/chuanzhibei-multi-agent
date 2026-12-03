@@ -296,3 +296,27 @@ test("reads fenced definitions in the explicit core-function section without col
   assert.deepEqual(checks.map((check) => [check.id, check.status]), [["count-functions", "pass"]]);
   assert.doesNotMatch(checks[0].actual, /format_todo|parse_args|test_add_todo/);
 });
+
+test("a core-function overview cannot hide definitions in the following source-file section", () => {
+  const code = TASK_TEMPLATES.find(template => template.id === "code-scaffold").task.zh;
+  const draft = [
+    "## 核心函数",
+    "1. add_todo 添加任务。",
+    "2. list_todos 列出任务。",
+    "## todos.py",
+    "~~~python\ndef add_todo(text):\n    return text\ndef list_todos(tasks):\n    return tasks\n~~~",
+    "## 入口",
+    "~~~python\ndef main():\n    pass\n~~~",
+  ].join("\n");
+  const check = checkHardRequirements(code, "", draft)[0];
+  assert.equal(check.status, "pass");
+  assert.match(check.actual, /2 项/);
+  assert.equal(checkHardRequirements(code, "", draft.replace("def list_todos(tasks):", "def _list_todos(tasks):"))[0].status, "fail");
+});
+
+test("counts legal Unicode function identifiers without weakening the exact count", () => {
+  const code = TASK_TEMPLATES.find(template => template.id === "code-scaffold").task.zh;
+  const draft = "## 核心函数\n~~~python\ndef _读取数据():\n    return []\ndef 添加待办任务(内容):\n    return 内容\ndef 列出待办任务(任务):\n    return 任务\n~~~";
+  assert.equal(checkHardRequirements(code,"",draft)[0].status,"pass");
+  assert.equal(checkHardRequirements(code,"",draft.replace("def 列出待办任务(任务):","def _列出待办任务(任务):"))[0].status,"fail");
+});

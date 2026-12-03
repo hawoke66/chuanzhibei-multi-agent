@@ -23,6 +23,7 @@ const SYSTEM = [
   'JSON 格式：{"plan": "一句话说明整体思路", "subtasks": [{"id": "1", "agent": "research", "goal": "...", "deliverable": "..."}]}',
   'agent 只能是 research、writer、coder 三种。',
   '调研类任务必须有 research，写作类必须有 writer，只有明确需要写代码时才有 coder。',
+  '用户指定核心函数数量时，把原数量要求完整保留在代码子任务的 goal 和 deliverable 中，避免拆分后丢失约束。',
 ].join('\n');
 
 export async function dispatchTask(task: string, lang: OutputLang = 'zh'): Promise<Plan> {

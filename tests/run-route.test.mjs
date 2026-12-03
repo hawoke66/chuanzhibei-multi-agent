@@ -17,6 +17,8 @@ registerHooks({
 });
 
 const { POST } = await import('../app/api/run/route.ts');
+const { runExpert } = await import('../lib/experts.ts');
+const { summarize, revise } = await import('../lib/quality.ts');
 
 const runId = 'test-run';
 const task = 'Write a short introduction about preparing coffee.';
@@ -24,6 +26,22 @@ const draft = '## Preparing coffee\nStart with fresh coffee beans.';
 const good = { score: 85, verdict: 'pass', feedback: 'Ready.' };
 const bad = { score: 72, verdict: 'fail', feedback: '- Add concrete steps.' };
 const expert = { subtaskId: '1', agent: 'writer', goal: 'Write a short introduction', output: draft, status: 'done' };
+
+test('core function constraints survive coder, synthesis and revision prompts in both languages', async (t) => {
+  const prompts = [];
+  mockModel(t, (_role, body) => {
+    prompts.push(body.messages[0].content);
+    return 'Complete code';
+  });
+  for (const [lang, task] of [['zh','交付两个核心函数'],['en','Deliver two core functions']]) {
+    await runExpert({id:'1',agent:'coder',goal:task,deliverable:'Runnable code'},'','','',lang);
+    await summarize(task,[{...expert,agent:'coder'}],lang);
+    await revise(task,'draft','Wrong function count',lang);
+  }
+  assert.equal(prompts.length,6);
+  assert.ok(prompts.every(prompt => prompt.includes('2 项') || prompt.includes('2 items')));
+  assert.ok(prompts.every(prompt => prompt.includes('完整定义') && prompt.includes('提交前自查')));
+});
 
 async function request(payload, signal) {
   return POST(new Request('http://localhost/api/run', {

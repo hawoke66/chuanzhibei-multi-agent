@@ -3,6 +3,7 @@ import type { ChatMessage } from './deepseek';
 import { retrieveTopK } from './retrieve';
 import type { Subtask } from './dispatcher';
 import { outputLanguageRule, type OutputLang } from './language';
+import { codeGuidance } from './code-guidance';
 
 export interface ExpertResult {
   subtaskId: string;
@@ -157,7 +158,7 @@ export async function runExpert(
       if (researchContext) user += `\n调研结果：\n${researchContext}`;
       output = await callDeepSeek({ system, user, temperature });
     } else {
-      system = [CODER_SYSTEM, outputLanguageRule(lang)].join('\n');
+      system = [CODER_SYSTEM, ...codeGuidance(subtask.goal + '\n' + subtask.deliverable, lang), outputLanguageRule(lang)].join('\n');
       temperature = 0.2;
       output = await callDeepSeek({ system, user, temperature });
     }
